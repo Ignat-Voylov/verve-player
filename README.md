@@ -1,23 +1,20 @@
-# verve
+# Verve player
 
-A new Flutter project.
+Лёгкий и минималистичный музыкальный плеер с поддержкой кастомных тем, анимаций и интеграцией с **Discord Rich Presence**.
 
-## Сборка и запуск
+## Основные возможности
+* **Интеграция с Discord:** автоматическое отображение текущего трека, исполнителя и времени прослушивания в статусе профиля («Слушает Verve player»).
+* **Кастомизация:** поддержка пользовательских тем оформления и визуальных скинов.
+* **Удобное управление:** компактный мини-плеер, плавные анимации кнопок и быстрая навигация по локальной фонотеке.
+* **Кроссплатформенность:** проект разработан на Flutter и поддерживает сборку под Windows, Android и Web.
 
-Что установить для Windows, Android, iOS, Linux и web — в
-[`docs/УСТАНОВКА.md`](docs/УСТАНОВКА.md). Коротко: сейчас работает web,
-для `.exe` нужен Visual Studio с C++, для APK — Android SDK.
+## Как скачать и запустить
+Готовые сборки плеера для запуска без установки дополнительных инструментов доступны во вкладке **[Releases](https://github.com)** (в правой части страницы репозитория).
 
-## Getting Started
+## Сборка из исходного кода
+Подробная инструкция по настройке окружения для Windows, Android, iOS, Linux и Web находится в файле [`docs/УСТАНОВКА.md`](docs/УСТАНОВКА.md). 
 
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Коротко:
+* **Web** работает сразу после скачивания зависимостей (`flutter pub get`).
+* Для сборки **`.exe` (Windows)** потребуется Visual Studio с компонентами разработки на C++.
+* Для сборки **`.apk` (Android)** потребуется установленный Android SDK.

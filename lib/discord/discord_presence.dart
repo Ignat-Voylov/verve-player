@@ -123,7 +123,7 @@ class DiscordPresence {
         'buttons': [
           {
             'label': 'Скачать Verve player',
-            'url': 'https://github.com/Ignat-Voylov/verve-player/releases/tag/V0.5.0',
+            'url': 'https://github.com/Ignat-Voylov/verve-player/releases',
           },
         ],
       };

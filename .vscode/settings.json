@@ -1,0 +1,5 @@
+{
+  // Flutter SDK переехал в F:\src\flutter — фиксируем путь, чтобы расширение
+  // Dart/Flutter не искало старый C:\src\flutter\flutter.
+  "dart.flutterSdkPath": "F:\\src\\flutter"
+}

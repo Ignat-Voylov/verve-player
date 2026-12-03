@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
 import 'l10n.dart';
-import 'library/cover_store.dart';
 import 'track.dart';
 import 'widgets/track_cover.dart';
 
@@ -123,16 +122,6 @@ Future<TrackEditResult?> askTrackEdit(
               );
             });
           }
-        }
-
-        void randomize() {
-          setState(() {
-            previewCover = pickRandomCoverKey(except: previewCover);
-            pickedBytes = null;
-            pickedName = null;
-            previewArtwork = null;
-            error = null;
-          });
         }
 
         void submit() {
@@ -254,19 +243,6 @@ Future<TrackEditResult?> askTrackEdit(
                           style: OutlinedButton.styleFrom(
                             foregroundColor: AppColors.ink,
                             side: BorderSide(color: AppColors.border),
-                            textStyle: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        TextButton.icon(
-                          onPressed: randomize,
-                          icon: const Icon(Icons.casino_outlined, size: 16),
-                          label: Text(L10n.t("Случайная", "Random")),
-                          style: TextButton.styleFrom(
-                            foregroundColor: AppColors.purpleLight,
                             textStyle: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,

@@ -3,7 +3,9 @@ import 'dart:ui' as ui;
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'android_bridge.dart';
 import 'cover_art.dart';
 import 'l10n.dart';
 import 'library/cover_store.dart';
@@ -65,6 +67,21 @@ class PlaybackController extends ChangeNotifier {
       onNext: playNext,
       onPrevious: playPrevious,
     );
+    // Android: уведомление, экран блокировки и наушники управляют тем же
+    // плеером через системную медиасессию.
+    installAndroidMediaCommands(
+      onPlay: () {
+        if (!_playing) togglePlay();
+      },
+      onPause: () {
+        if (_playing) togglePlay();
+      },
+      onNext: playNext,
+      onPrevious: playPrevious,
+      onSeekTo: seekToMilliseconds,
+      onRepeat: cycleRepeat,
+      onShuffle: toggleShuffle,
+    );
     _loadImages();
     _loadCoverArt();
     // Скин меняется на лету: полоса перемотки и обложка тоже должны
@@ -118,6 +135,24 @@ class PlaybackController extends ChangeNotifier {
   Duration? _sleepTimer;
   DateTime? _sleepEndsAt;
   Timer? _sleepTick;
+
+  // СОХРАНЕНИЕ СОСТОЯНИЯ
+  // Телефон может выгрузить процесс из недавних приложений. Чтобы трек,
+  // позиция, очередь и режимы не пропадали, пишем их в SharedPreferences.
+  static const String _keyHasState = 'playback.hasState';
+  static const String _keyQueue = 'playback.queue';
+  static const String _keyQueueIsLibrary = 'playback.queueIsLibrary';
+  static const String _keyIndex = 'playback.index';
+  static const String _keyPosition = 'playback.positionMs';
+  static const String _keyVolume = 'playback.volume';
+  static const String _keyShuffle = 'playback.shuffle';
+  static const String _keyRepeat = 'playback.repeat';
+
+  bool _hasPlaybackState = false;
+  Timer? _persistTimer;
+  Timer? _mediaSyncTimer;
+  // Обложка для уведомления: те же байты, что читает фон плеера.
+  Uint8List? _mediaArtwork;
 
   ui.Image? _thumbImage;
   ui.Image? _emptyTrackImage;
@@ -174,6 +209,144 @@ class PlaybackController extends ChangeNotifier {
     if (end == null) return null;
     final left = end.difference(DateTime.now());
     return left.isNegative ? Duration.zero : left;
+  }
+
+  // Каждое изменение состояния (трек, пауза, громкость, перемотка) нужно
+  // сохранить на диск и, на Android, показать в системной медиасессии.
+  // Делаем это с задержкой: позиция тикает 10 раз в секунду, а писать
+  // в SharedPreferences и дёргать уведомление так часто не нужно.
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+    _schedulePersist();
+    _scheduleMediaSession();
+  }
+
+  void _schedulePersist() {
+    if (_persistTimer?.isActive ?? false) return;
+    _persistTimer = Timer(const Duration(milliseconds: 700), () {
+      _persistTimer = null;
+      unawaited(persistNow());
+    });
+  }
+
+  // Сохраняет всё, что нужно для продолжения после выгрузки процесса:
+  // очередь (её порядок задаёт следующий трек), индекс, позицию и режимы.
+  Future<void> persistNow() async {
+    if (_disposed) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_keyHasState, _hasPlaybackState);
+      await prefs.setStringList(_keyQueue, [
+        for (final track in _queue) track.id,
+      ]);
+      await prefs.setBool(_keyQueueIsLibrary, _queueIsLibrary);
+      await prefs.setInt(_keyIndex, _index);
+      await prefs.setInt(_keyPosition, _position.inMilliseconds);
+      await prefs.setDouble(_keyVolume, _volume);
+      await prefs.setBool(_keyShuffle, _shuffle);
+      await prefs.setString(_keyRepeat, _repeat.name);
+    } catch (_) {
+      // Хранилище недоступно — продолжаем без сохранения.
+    }
+  }
+
+  // Возвращает трек и позицию после полного закрытия приложения.
+  // Вызывается один раз, когда библиотека уже прочитала файлы.
+  // Намеренно не запускает звук: пользователь сам нажмёт play.
+  Future<void> restore() async {
+    if (_disposed || _loaded) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!(prefs.getBool(_keyHasState) ?? false)) return;
+      final ids = prefs.getStringList(_keyQueue) ?? const <String>[];
+      final byId = <String, Track>{};
+      for (final track in _library?.tracks ?? const <Track>[]) {
+        byId[track.id] = track;
+      }
+      for (final track in Track.builtIn) {
+        byId.putIfAbsent(track.id, () => track);
+      }
+      final queue = <Track>[];
+      for (final id in ids) {
+        final track = byId[id];
+        if (track != null) queue.add(track);
+      }
+      if (queue.isEmpty) return;
+      _queue = queue;
+      _queueIsLibrary = prefs.getBool(_keyQueueIsLibrary) ?? false;
+      _index = (prefs.getInt(_keyIndex) ?? 0).clamp(0, queue.length - 1).toInt();
+      _volume = (prefs.getDouble(_keyVolume) ?? 1).clamp(0.0, 1.0).toDouble();
+      _shuffle = prefs.getBool(_keyShuffle) ?? false;
+      final repeatName = prefs.getString(_keyRepeat) ?? PlaybackRepeat.off.name;
+      _repeat = PlaybackRepeat.values.firstWhere(
+        (mode) => mode.name == repeatName,
+        orElse: () => PlaybackRepeat.off,
+      );
+      _hasPlaybackState = true;
+      final saved = Duration(milliseconds: prefs.getInt(_keyPosition) ?? 0);
+      final track = _queue[_index];
+      _loadCoverArt();
+      try {
+        await _player.setSource(_sourceFor(track));
+        await _player.setVolume(_volume);
+        final known = track.duration;
+        var position = saved;
+        final max = known?.inMilliseconds ?? 0;
+        if (max > 0) {
+          // Не встаём ровно на конец: иначе плеер сразу перескочит трек.
+          final limit = max > 1500 ? max - 1500 : max;
+          if (position.inMilliseconds > limit) {
+            position = Duration(milliseconds: limit);
+          }
+        }
+        if (position > Duration.zero) await _player.seek(position);
+        _duration = known ?? Duration.zero;
+        _position = position;
+        _loaded = true;
+        _playing = false;
+        _status = PlaybackStatus.paused;
+        notifyListeners();
+      } catch (_) {
+        // Файл могли удалить с телефона — трек остаётся в очереди, но
+        // загрузится только по нажатию play.
+        _loaded = false;
+        _duration = track.duration ?? Duration.zero;
+        _position = Duration.zero;
+        _status = PlaybackStatus.ready;
+        notifyListeners();
+      }
+    } catch (_) {
+      // Сохранения нет или хранилище недоступно — обычный запуск.
+    }
+  }
+
+  void _scheduleMediaSession() {
+    if (!isAndroidPlatform || _disposed) return;
+    if (_mediaSyncTimer?.isActive ?? false) return;
+    _mediaSyncTimer = Timer(const Duration(milliseconds: 300), () {
+      _mediaSyncTimer = null;
+      unawaited(_pushMediaSession());
+    });
+  }
+
+  Future<void> _pushMediaSession() async {
+    if (_disposed) return;
+    if (!hasTrack) {
+      await clearAndroidMediaSession();
+      return;
+    }
+    await updateAndroidMediaSession(
+      title: track.title,
+      artist: track.artist,
+      playing: _playing,
+      positionMs: _position.inMilliseconds,
+      durationMs: _duration.inMilliseconds,
+      repeatMode: _repeat.name,
+      shuffle: _shuffle,
+      artwork: _mediaArtwork,
+    );
   }
 
   // null выключает таймер; новая длительность перезапускает отсчёт.
@@ -260,6 +433,9 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> _loadCoverArt() async {
     final request = ++_coverRequest;
+    // Пока новая обложка не прочитана, уведомление не должно показывать
+    // картинку предыдущего трека.
+    _mediaArtwork = null;
     // Явно выбранная обложка важнее встроенной. Если её нет — берём
     // картинку из файла (ID3 APIC, FLAC PICTURE, MP4 covr), а затем уже
     // случайную встроенную.
@@ -279,6 +455,8 @@ class PlaybackController extends ChangeNotifier {
       art?.dispose();
       return;
     }
+    // Эти же байты уходят в уведомление: отдельный декод там не нужен.
+    _mediaArtwork = bytes;
     final old = _coverArt;
     _coverArt = art;
     if (old != null) _retiredCovers.add(old);
@@ -378,6 +556,7 @@ class PlaybackController extends ChangeNotifier {
   Future<void> _playCurrentTrack() async {
     if (_queue.isEmpty) return;
     _lastLocalAction = DateTime.now();
+    _hasPlaybackState = true;
     // Фон и обложка меняются вместе с треком.
     _loadCoverArt();
     try {
@@ -507,6 +686,13 @@ class PlaybackController extends ChangeNotifier {
     finishSeek(ms / total);
   }
 
+  // Перемотка из уведомления и с экрана блокировки: там позиция в мс.
+  void seekToMilliseconds(int milliseconds) {
+    final total = _duration.inMilliseconds;
+    if (total <= 0) return;
+    finishSeek((milliseconds / total).clamp(0.0, 1.0).toDouble());
+  }
+
   // Аудио ещё не встало на новую позицию после перемотки.
   // Как только плеер догнал цель — снова верим его позиции.
   bool _seekPendingFor(Duration? position) {
@@ -531,6 +717,7 @@ class PlaybackController extends ChangeNotifier {
     _queueIsLibrary = false;
     _queue = List<Track>.of(tracks);
     _index = index.clamp(0, _queue.length - 1);
+    _hasPlaybackState = true;
     notifyListeners();
     if (autoplay) _playCurrentTrack();
   }
@@ -545,6 +732,7 @@ class PlaybackController extends ChangeNotifier {
         ? 0
         : _queue.indexWhere((t) => t.id == start.id);
     _index = index < 0 ? 0 : index;
+    _hasPlaybackState = true;
     notifyListeners();
     _playCurrentTrack();
   }
@@ -678,6 +866,8 @@ class PlaybackController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _persistTimer?.cancel();
+    _mediaSyncTimer?.cancel();
     SkinManager.instance.removeListener(_onSkinChanged);
     _library?.removeListener(_onLibraryChanged);
     _syncTimer?.cancel();

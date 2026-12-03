@@ -18,6 +18,12 @@ bool get volumeUsesTouch =>
 const double volumeDesktopHitSize = 28;
 const double volumeTouchHitSize = 44;
 
+// Карточка громкости на телефоне — вертикальная «капсула» справа от динамика,
+// как в макете. Высота с запасом: ползунок должен читаться пальцем.
+const double volumeTouchCardWidth = 44;
+const double volumeTouchCardHeight = 184;
+const double volumeTouchCardGap = 6;
+
 // Компактная громкость: иконка динамика справа от кнопок, горизонтальный
 // ползунок выезжает справа от неё при наведении. Клик по иконке —
 // выключить/вернуть звук. Громкость своя, системную не трогаем.
@@ -69,6 +75,9 @@ class _VolumeControlState extends State<VolumeControl> {
   double _offsetY = 0;
   // В узком окне карточка уходит под иконку, и процент тоже вниз.
   bool _labelBelow = false;
+  // На телефоне капсула обычно справа от динамика. Если справа места нет,
+  // отражаем её влево, чтобы не вылезать за край экрана.
+  bool _flipLeft = false;
   bool get _showPercent => _dragging || _hoverThumb || _showWheelPercent;
 
   @override
@@ -106,6 +115,9 @@ class _VolumeControlState extends State<VolumeControl> {
   // Коротко показываем карточку и процент: так видно, что нажатие
   // сработало, даже если курсор сейчас не над динамиком.
   void _showExternalChange() {
+    // На телефоне карточку открывает только тап по динамику: иначе она
+    // всплывала бы сама при загрузке громкости из настроек.
+    if (volumeUsesTouch) return;
     _showWheelPercent = true;
     _syncCard();
     if (!_open) _openCard();
@@ -134,6 +146,10 @@ class _VolumeControlState extends State<VolumeControl> {
   // Карточка открывается справа от иконки. Если справа места нет (узкое
   // окно) — показываем её под иконкой, прижав к краю экрана.
   void _updateOffset() {
+    if (volumeUsesTouch) {
+      _updateTouchOffset();
+      return;
+    }
     const gap = 12.0;
     final box = _iconKey.currentContext?.findRenderObject() as RenderBox?;
     var dx = gap;
@@ -153,6 +169,33 @@ class _VolumeControlState extends State<VolumeControl> {
     _offsetY = dy;
   }
 
+  // Телефонная капсула: ставим её справа от динамика, а если там нет места —
+  // слева. По вертикали держим внутри экрана, чтобы не залезть под системную
+  // панель навигации.
+  void _updateTouchOffset() {
+    _flipLeft = false;
+    _offsetX = volumeTouchCardGap;
+    _offsetY = 0;
+    final box = _iconKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final media = MediaQuery.of(context);
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    if (rect.right + volumeTouchCardGap + volumeTouchCardWidth >
+        media.size.width - 8) {
+      _flipLeft = true;
+      _offsetX = -volumeTouchCardGap;
+    }
+    final safeTop = media.viewPadding.top + 12;
+    final safeBottom = media.size.height - media.viewPadding.bottom - 12;
+    final desiredTop = rect.center.dy - volumeTouchCardHeight / 2;
+    final lastTop = safeBottom - volumeTouchCardHeight;
+    final top = desiredTop.clamp(
+      safeTop,
+      lastTop < safeTop ? safeTop : lastTop,
+    );
+    _offsetY = top - desiredTop;
+  }
+
   void _openCard() {
     _closeTimer?.cancel();
     if (_entry != null) return;
@@ -165,9 +208,9 @@ class _VolumeControlState extends State<VolumeControl> {
     setState(() => _open = true);
   }
 
-  void _closeCardSoon() {
+  void _closeCardSoon([Duration delay = const Duration(milliseconds: 220)]) {
     _closeTimer?.cancel();
-    _closeTimer = Timer(const Duration(milliseconds: 220), () {
+    _closeTimer = Timer(delay, () {
       if (_dragging || _hoverCard) return;
       _removeCard();
     });
@@ -275,7 +318,89 @@ class _VolumeControlState extends State<VolumeControl> {
     );
   }
 
-  Widget _buildCard() {
+  Widget _buildCard() =>
+      volumeUsesTouch ? _buildTouchCard() : _buildDesktopCard();
+
+  // Телефон: вертикальная капсула, прижатая к динамику справа (или слева,
+  // если справа нет места). Процент живёт сверху капсулы и не прыгает.
+  Widget _buildTouchCard() {
+    return Positioned(
+      left: 0,
+      top: 0,
+      child: CompositedTransformFollower(
+        link: _link,
+        showWhenUnlinked: false,
+        targetAnchor: _flipLeft ? Alignment.centerLeft : Alignment.centerRight,
+        followerAnchor: _flipLeft
+            ? Alignment.centerRight
+            : Alignment.centerLeft,
+        offset: Offset(_offsetX, _offsetY),
+        child: SizedBox(
+          width: volumeTouchCardWidth,
+          height: volumeTouchCardHeight,
+          child: ValueListenableBuilder<_VolumeCardData>(
+            valueListenable: _card,
+            builder: (context, data, _) {
+              return Container(
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(volumeTouchCardWidth / 2),
+                  border: Border.all(color: AppColors.border),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x66000000),
+                      blurRadius: 18,
+                      offset: Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: _VerticalVolumeSlider(
+                        value: data.volume,
+                        onChanged: _setVolume,
+                        onChangeStart: () {
+                          _dragging = true;
+                          _syncCard();
+                        },
+                        onChangeEnd: () {
+                          _dragging = false;
+                          _syncCard();
+                          // Даём посмотреть на результат, потом убираем.
+                          _closeCardSoon(const Duration(milliseconds: 900));
+                        },
+                      ),
+                    ),
+                    Positioned(
+                      top: 6,
+                      left: 0,
+                      right: 0,
+                      child: Text(
+                        '${(data.volume * 100).round()}%',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: data.volume > 0
+                              ? AppColors.ink
+                              : AppColors.inkDim,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Десктоп: прежняя горизонтальная карточка с процентом над бегунком.
+  Widget _buildDesktopCard() {
     return Positioned(
       left: 0,
       top: 0,
@@ -477,5 +602,101 @@ class _VolumeSliderPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_VolumeSliderPainter oldDelegate) =>
+      oldDelegate.value != value;
+}
+
+// Вертикальный ползунок для телефона: снизу 0 %, сверху 100 %. Трек тонкий,
+// бегунок крупный — по нему удобно попадать пальцем. Сверху оставлено место
+// под процент, он рисуется в карточке.
+class _VerticalVolumeSlider extends StatelessWidget {
+  const _VerticalVolumeSlider({
+    required this.value,
+    required this.onChanged,
+    required this.onChangeStart,
+    required this.onChangeEnd,
+  });
+
+  final double value;
+  final ValueChanged<double> onChanged;
+  final VoidCallback onChangeStart;
+  final VoidCallback onChangeEnd;
+
+  // Отступ сверху больше: там живёт подпись с процентом.
+  static const double _topInset = 34;
+  static const double _bottomInset = 20;
+
+  double _valueFromY(double y, double height) {
+    final usable = height - _topInset - _bottomInset;
+    if (usable <= 0) return 0;
+    return (1 - (y - _topInset) / usable).clamp(0.0, 1.0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final height = constraints.maxHeight;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (details) {
+            onChangeStart();
+            onChanged(_valueFromY(details.localPosition.dy, height));
+            onChangeEnd();
+          },
+          onVerticalDragStart: (details) {
+            onChangeStart();
+            onChanged(_valueFromY(details.localPosition.dy, height));
+          },
+          onVerticalDragUpdate: (details) {
+            onChanged(_valueFromY(details.localPosition.dy, height));
+          },
+          onVerticalDragEnd: (_) => onChangeEnd(),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: CustomPaint(painter: _VerticalVolumePainter(value)),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _VerticalVolumePainter extends CustomPainter {
+  _VerticalVolumePainter(this.value);
+
+  final double value;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final x = size.width / 2;
+    const topInset = _VerticalVolumeSlider._topInset;
+    const bottomInset = _VerticalVolumeSlider._bottomInset;
+    final top = topInset;
+    final bottom = size.height - bottomInset;
+    final track = Paint()
+      ..color = AppColors.border
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(x, top), Offset(x, bottom), track);
+
+    final thumbY = top + (bottom - top) * (1 - value);
+    if (value > 0) {
+      final fill = Paint()
+        ..color = AppColors.purple
+        ..strokeWidth = 3
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(Offset(x, thumbY), Offset(x, bottom), fill);
+    }
+
+    canvas.drawCircle(
+      Offset(x, thumbY),
+      11,
+      Paint()..color = AppColors.purple.withValues(alpha: 0.25),
+    );
+    canvas.drawCircle(Offset(x, thumbY), 6, Paint()..color = AppColors.ink);
+  }
+
+  @override
+  bool shouldRepaint(_VerticalVolumePainter oldDelegate) =>
       oldDelegate.value != value;
 }

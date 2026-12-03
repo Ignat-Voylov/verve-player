@@ -22,16 +22,24 @@ class PlayerScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onCollapse,
+    this.onCollapseDrag,
+    this.onCollapseDragEnd,
   });
 
   final PlaybackController controller;
   final VoidCallback onCollapse;
+
+  // Свайп вниз: progress 0 — плеер открыт, 1 — полностью уехал вниз.
+  final ValueChanged<double>? onCollapseDrag;
+  final ValueChanged<bool>? onCollapseDragEnd;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
 }
 
 class _PlayerScreenState extends State<PlayerScreen> {
+  double _dragDistance = 0;
+
   String _formatTime(Duration duration) {
     String twoDigits(int n) => n.toString().padLeft(2, "0");
     return "${duration.inMinutes}:${twoDigits(duration.inSeconds.remainder(60))}";
@@ -63,57 +71,93 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   ),
                   SafeArea(
                     child: LayoutBuilder(
-                      builder: (context, safe) => Stack(
-                        children: [
-                          Positioned.fill(
-                            // На телефоне в альбомной ориентации высоты не
-                            // хватает даже компактной раскладке. Прокрутка
-                            // спасает от обрезки: в портрете содержимое
-                            // по-прежнему по центру, а в альбоме его можно
-                            // долистать. minHeight берём у SafeArea, иначе
-                            // низ уезжает под системную панель.
-                            child: SingleChildScrollView(
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  minHeight: safe.maxHeight,
-                                ),
-                                child: Padding(
-                                  padding: EdgeInsets.only(
-                                    top: metrics.topPadding,
-                                  ),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      _statusLine(playback, metrics),
-                                      SizedBox(height: metrics.gapStatus),
-                                      _cover(palette, metrics),
-                                      SizedBox(height: metrics.gapCover),
-                                      _trackTitle(playback.track, metrics),
-                                      SizedBox(height: metrics.gapTitle),
-                                      _seekBar(playback, metrics),
-                                      _timeLabels(playback, metrics),
-                                      SizedBox(height: metrics.gapControls),
-                                      _controls(playback, metrics),
-                                      SizedBox(height: metrics.bottomGap),
-                                    ],
-                                  ),
-                                ),
+                      builder: (context, safe) {
+                        // Прежняя центрированная раскладка: обложка и текст
+                        // стоят по центру свободного места. Внизу — полоса,
+                        // время и кнопки. На телефоне вертикальная полоска
+                        // громкости живёт в оверлее рядом с динамиком.
+                        final Widget centered = SingleChildScrollView(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: safe.maxHeight,
+                            ),
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                top: metrics.topPadding,
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  _statusLine(playback, metrics),
+                                  SizedBox(height: metrics.gapStatus),
+                                  _cover(palette, metrics),
+                                  SizedBox(height: metrics.gapCover),
+                                  _trackTitle(playback.track, metrics),
+                                  SizedBox(height: metrics.gapTitle),
+                                  _seekBar(playback, metrics),
+                                  _timeLabels(playback, metrics),
+                                  SizedBox(height: metrics.gapControls),
+                                  _controls(playback, metrics),
+                                  SizedBox(height: metrics.bottomGap),
+                                ],
                               ),
                             ),
                           ),
-                          // Стрелка «свернуть» — сверху по центру. Строка
-                          // состояния начинается ниже зарезервированной полосы
-                          // (topPadding), поэтому они не пересекаются.
-                          Positioned(
-                            top: 6,
-                            left: 0,
-                            right: 0,
-                            child: Center(
-                              child: _CollapseButton(onTap: widget.onCollapse),
+                        );
+                        // Свайп вниз в любом месте плеера ведёт свёртку за
+                        // пальцем. Список не прокручивается, когда контент
+                        // помещается, поэтому жест доходит до этого слоя.
+                        final Widget body = widget.onCollapseDrag == null
+                            ? centered
+                            : GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onVerticalDragStart: (_) => _dragDistance = 0,
+                                onVerticalDragUpdate: (details) {
+                                  _dragDistance += details.delta.dy;
+                                  if (_dragDistance < 0) _dragDistance = 0;
+                                  final height = constraints.maxHeight;
+                                  widget.onCollapseDrag!(
+                                    height <= 0
+                                        ? 0
+                                        : (_dragDistance / height).clamp(
+                                            0.0,
+                                            1.0,
+                                          ),
+                                  );
+                                },
+                                onVerticalDragEnd: (details) {
+                                  final close =
+                                      _dragDistance >
+                                          constraints.maxHeight * 0.18 ||
+                                      (details.primaryVelocity ?? 0) > 700;
+                                  _dragDistance = 0;
+                                  widget.onCollapseDragEnd?.call(close);
+                                },
+                                onVerticalDragCancel: () {
+                                  _dragDistance = 0;
+                                  widget.onCollapseDragEnd?.call(false);
+                                },
+                                child: centered,
+                              );
+                        return Stack(
+                          children: [
+                            Positioned.fill(child: body),
+                            // Стрелка «свернуть» — сверху по центру. Строка
+                            // состояния начинается ниже зарезервированной
+                            // полосы (topPadding), поэтому они не пересекаются.
+                            Positioned(
+                              top: 6,
+                              left: 0,
+                              right: 0,
+                              child: Center(
+                                child: _CollapseButton(
+                                  onTap: widget.onCollapse,
+                                ),
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ],

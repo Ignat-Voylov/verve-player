@@ -89,7 +89,20 @@ class _SettingsViewState extends State<SettingsView> {
     for (final section in _Section.values) section: GlobalKey(),
   };
 
-  _Section _active = _Section.hotkeys;
+  _Section _active = _Section.music;
+  // На телефоне горячие клавиши, свои скины и шаг перемотки не нужны:
+  // эти разделы просто не показываем.
+  List<_Section> get _sections => [
+    _Section.music,
+    if (!isMobilePlatform) _Section.hotkeys,
+    _Section.language,
+    _Section.interface,
+    _Section.skins,
+    _Section.sleep,
+    _Section.equalizer,
+    _Section.discord,
+    if (!isMobilePlatform) _Section.other,
+  ];
   // Пока идёт плавный переход по клику, подсветку ведём за кликом, а не
   // за промежуточной прокруткой.
   bool _jumping = false;
@@ -125,8 +138,8 @@ class _SettingsViewState extends State<SettingsView> {
   void _syncActive() {
     if (!_scroll.hasClients) return;
     final current = _scroll.offset;
-    var active = _Section.values.first;
-    for (final section in _Section.values) {
+    var active = _sections.first;
+    for (final section in _sections) {
       final offset = _offsetOf(section);
       if (offset == null) continue;
       if (offset <= current + 48) active = section;
@@ -206,7 +219,7 @@ class _SettingsViewState extends State<SettingsView> {
       listenable: widget.playback,
       builder: (context, _) {
         final items = <Widget>[
-          for (final section in _Section.values)
+          for (final section in _sections)
             Padding(
               padding: EdgeInsets.only(
                 bottom: vertical ? 2 : 0,
@@ -307,15 +320,21 @@ class _SettingsViewState extends State<SettingsView> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _section(_Section.music, _music()),
-            _section(_Section.hotkeys, _hotkeys()),
-            _section(_Section.language, _language()),
-            _section(_Section.interface, _interface()),
-            _section(_Section.skins, _skins()),
-            _section(_Section.sleep, _sleep()),
-            _section(_Section.equalizer, _equalizer()),
-            _section(_Section.discord, _discord()),
-            _section(_Section.other, _other()),
+            for (final section in _sections)
+              _section(
+                section,
+                switch (section) {
+                  _Section.music => _music(),
+                  _Section.hotkeys => _hotkeys(),
+                  _Section.language => _language(),
+                  _Section.interface => _interface(),
+                  _Section.skins => _skins(),
+                  _Section.sleep => _sleep(),
+                  _Section.equalizer => _equalizer(),
+                  _Section.discord => _discord(),
+                  _Section.other => _other(),
+                },
+              ),
           ],
         ),
       ),
@@ -331,7 +350,7 @@ class _SettingsViewState extends State<SettingsView> {
         children: [
           _SectionHeader(
             section: section,
-            index: _Section.values.indexOf(section) + 1,
+            index: _sections.indexOf(section) + 1,
           ),
           const SizedBox(height: 12),
           child,
@@ -992,13 +1011,14 @@ class _SettingsViewState extends State<SettingsView> {
               },
             ),
           ),
-          const _Divider(),
-          // СВОИ СКИНЫ
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+          if (!isMobilePlatform) ...[
+            const _Divider(),
+            // СВОИ СКИНЫ
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Row(
                   children: [
                     Expanded(
@@ -1136,7 +1156,8 @@ class _SettingsViewState extends State<SettingsView> {
                 ],
               ],
             ),
-          ),
+            ),
+          ],
           const _Divider(),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 13),
@@ -1522,6 +1543,46 @@ class _SettingsViewState extends State<SettingsView> {
   // вручную: он принадлежит приложению, созданному в Discord Developer Portal.
   Widget _discord() {
     final settings = widget.settings;
+    // На телефоне Discord не принимает активность от сторонних приложений:
+    // локального RPC, как в Windows, там нет. Вместо ложного переключателя
+    // честно объясняем, где смотреть трек.
+    if (isMobilePlatform) {
+      return _Card(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 15, 16, 15),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.info_outline_rounded,
+                size: 17,
+                color: AppColors.purpleLight,
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  L10n.t(
+                    "На телефоне Discord не позволяет другим приложениям "
+                        "показывать статус «слушает». Трек, обложка и "
+                        "управление видны в системной панели и на экране "
+                        "блокировки.",
+                    "On phones Discord does not let other apps show a "
+                        "“listening” status. The track, cover and controls are "
+                        "available in the system media panel and on the lock "
+                        "screen.",
+                  ),
+                  style: TextStyle(
+                    color: AppColors.inkDim,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final enabled = settings.discordEnabled;
     return _Card(
       child: Column(
@@ -1669,8 +1730,8 @@ class _SettingsViewState extends State<SettingsView> {
         "Discord rejected the Application ID",
       ),
       DiscordStatus.unsupported => L10n.t(
-        "Доступно только в Windows",
-        "Windows only",
+        "Доступно только в настольной версии",
+        "Desktop only",
       ),
     };
   }

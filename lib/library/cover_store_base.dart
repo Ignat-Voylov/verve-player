@@ -1,19 +1,14 @@
 import 'dart:convert';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter/widgets.dart';
 
 // ОБЛОЖКИ ТРЕКОВ
-// Встроенных картинок три: новая музыка получает одну из них случайно,
-// но всегда одну и ту же для конкретного трека. Своя обложка (фото или GIF)
+// Плейсхолдер один — логотип RANDOM1. Новые треки без встроенной обложки
+// получают его, а не случайную картинку. Своя обложка (фото или GIF)
 // хранится отдельно от аудиофайла и переживает перезапуск приложения.
-const List<String> defaultCoverAssets = <String>[
-  'assets/covers/RANDOM1.png',
-  'assets/covers/RANDOM2.png',
-  'assets/covers/RANDOM3.png',
-];
+const List<String> defaultCoverAssets = <String>['assets/covers/RANDOM1.png'];
 
 // Стабильный выбор обложки по id: FNV-1a не зависит от запуска, поэтому
 // трек не «переодевается» при каждом открытии библиотеки.
@@ -28,17 +23,6 @@ String defaultCoverAssetFor(String trackId) {
 
 String defaultCoverFor(String trackId) =>
     assetCoverKey(defaultCoverAssetFor(trackId));
-
-// Случайная встроенная обложка, не совпадающая с текущей. Общая для
-// кнопки «Случайная» в редакторе и для случайной смены из меню трека.
-String pickRandomCoverKey({String? except}) {
-  final options = <String>[
-    for (final asset in defaultCoverAssets)
-      if (assetCoverKey(asset) != except) assetCoverKey(asset),
-  ];
-  if (options.isEmpty) return assetCoverKey(defaultCoverAssets.first);
-  return options[math.Random().nextInt(options.length)];
-}
 
 // Ключи обложек: asset: — встроенная картинка, file: — файл на диске,
 // data: — картинка внутри настроек (браузер и мобильные).

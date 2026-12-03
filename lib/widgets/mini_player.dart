@@ -36,6 +36,7 @@ class MiniPlayer extends StatefulWidget {
 
 class _MiniPlayerState extends State<MiniPlayer> {
   bool _hover = false;
+  double _swipe = 0;
 
   @override
   Widget build(BuildContext context) {
@@ -56,6 +57,17 @@ class _MiniPlayerState extends State<MiniPlayer> {
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: widget.onExpand,
+                  // Свайп вверх по мини-плееру раскрывает полный плеер.
+                  // Порог небольшой: карточка низкая, длинный жест не нужен.
+                  onVerticalDragStart: (_) => _swipe = 0,
+                  onVerticalDragUpdate: (details) => _swipe += details.delta.dy,
+                  onVerticalDragEnd: (details) {
+                    final open =
+                        _swipe < -24 || (details.primaryVelocity ?? 0) < -350;
+                    _swipe = 0;
+                    if (open) widget.onExpand();
+                  },
+                  onVerticalDragCancel: () => _swipe = 0,
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
                     decoration: BoxDecoration(

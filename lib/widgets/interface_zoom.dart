@@ -153,16 +153,21 @@ class _InterfaceZoomState extends State<InterfaceZoom>
         // Логический размер экрана уменьшаем в scale раз, а затем растягиваем
         // результат обратно — так вёрстка считает, будто окно стало меньше,
         // и всё содержимое увеличивается вместе с текстом.
+        //
+        // OverflowBox стоит СНАРУЖИ Transform: он снимает жёсткие ограничения
+        // и позволяет содержимому быть больше окна при масштабе меньше 100 %.
+        // Иначе область попадания обрезалась бы по размеру окна, и нижняя
+        // панель (а также правый край) переставали бы нажиматься.
         return ClipRect(
-          child: Transform.scale(
-            scale: scale,
+          child: OverflowBox(
             alignment: Alignment.topLeft,
-            child: OverflowBox(
+            minWidth: 0,
+            minHeight: 0,
+            maxWidth: double.infinity,
+            maxHeight: double.infinity,
+            child: Transform.scale(
+              scale: scale,
               alignment: Alignment.topLeft,
-              minWidth: 0,
-              minHeight: 0,
-              maxWidth: double.infinity,
-              maxHeight: double.infinity,
               child: SizedBox(
                 width: media.size.width / scale,
                 height: media.size.height / scale,

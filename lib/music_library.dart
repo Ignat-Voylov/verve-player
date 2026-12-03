@@ -400,14 +400,6 @@ class MusicLibrary extends ChangeNotifier {
     if (old != null && old != key) await _coversStore.remove(old);
   }
 
-  // «Случайная»: следующая встроенная картинка, не та, что сейчас.
-  // Запоминаем её как выбранную, чтобы при повторном нажатии она менялась.
-  Future<void> setRandomCover(Track track) async {
-    final old = _covers[track.id];
-    final current = old ?? defaultCoverFor(track.fileName ?? track.id);
-    await setCoverKey(track, pickRandomCoverKey(except: current));
-  }
-
   // Готовый ключ обложки (например, выбранный в редакторе встроенный
   // вариант). Старый пользовательский файл при замене удаляется.
   Future<void> setCoverKey(Track track, String key) async {

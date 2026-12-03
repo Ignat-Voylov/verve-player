@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import 'android_bridge.dart';
 import 'app_settings.dart';
 import 'app_theme.dart';
 import 'desktop_drop.dart';
@@ -59,6 +62,7 @@ class _MainMenuScreenState extends State<MainMenuScreen>
   late bool _playerOpen = widget.startWithPlayer;
   late bool _playerMounted = widget.startWithPlayer;
   MenuTab _tab = MenuTab.search;
+  StreamSubscription<void>? _openPlayerSub;
 
   @override
   void initState() {
@@ -70,6 +74,15 @@ class _MainMenuScreenState extends State<MainMenuScreen>
     )..addStatusListener(_onPlayerAnimStatus);
     // Горячие клавиши общие для меню и плеера.
     HardwareKeyboard.instance.addHandler(_handleKey);
+    // Нажатие на уведомление или экран блокировки открывает полный плеер.
+    // На холодном старте тот же запрос читаем отдельно после первого кадра.
+    _openPlayerSub = androidOpenPlayerEvents.listen((_) {
+      if (mounted) _openPlayer();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      if (await consumeAndroidOpenPlayerRequest()) _openPlayer();
+    });
     // Статус Discord обновляем при смене трека/паузы и при правке настроек.
     _playback.addListener(_syncDiscord);
     widget.settings.addListener(_syncDiscord);
@@ -81,6 +94,7 @@ class _MainMenuScreenState extends State<MainMenuScreen>
   @override
   void dispose() {
     detachDesktopDrop();
+    _openPlayerSub?.cancel();
     _playback.removeListener(_syncDiscord);
     widget.settings.removeListener(_syncDiscord);
     HardwareKeyboard.instance.removeHandler(_handleKey);
@@ -126,6 +140,8 @@ class _MainMenuScreenState extends State<MainMenuScreen>
   // и в меню, и в раскрытом плеере. Удержание повторяет только громкость,
   // перемотку и случайный порядок — пауза и повтор срабатывают один раз.
   bool _handleKey(KeyEvent event) {
+    // На телефоне аппаратной клавиатуры нет: горячие клавиши отключены.
+    if (isMobilePlatform) return false;
     // В настройках открыто окно записи — клавиши принадлежат ему.
     if (widget.settings.hotkeyRecording) return false;
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
@@ -224,6 +240,35 @@ class _MainMenuScreenState extends State<MainMenuScreen>
     _playerAnim.reverse();
   }
 
+  // Свайп вниз по открытому плееру: ведём анимацию за пальцем, чтобы
+  // карточка уезжала плавно, а не «прыгала» после жеста.
+  void _dragPlayerCollapse(double progress) {
+    if (!_playerMounted && mounted) setState(() => _playerMounted = true);
+    _playerAnim.value = (1 - progress).clamp(0.0, 1.0);
+  }
+
+  // Отпустили палец: либо сворачиваем, либо возвращаем плеер на место.
+  void _endPlayerDrag(bool collapse) {
+    if (collapse) {
+      _closePlayer();
+    } else if (mounted) {
+      setState(() => _playerOpen = true);
+      _playerAnim.forward();
+    }
+  }
+
+  // КНОПКА «НАЗАД» НА ТЕЛЕФОНЕ
+  // В полном плеере она сначала возвращает мини-плеер. Если плеер уже
+  // свёрнут, приложение уходит в фон, а музыка продолжает играть —
+  // закрывать процесс из-за одного нажатия нельзя.
+  void _handleBack() {
+    if (_playerOpen) {
+      _closePlayer();
+      return;
+    }
+    if (isAndroidPlatform) unawaited(moveTaskToBack());
+  }
+
   void _selectTab(MenuTab tab) {
     if (tab == _tab) return;
     setState(() => _tab = tab);
@@ -235,28 +280,37 @@ class _MainMenuScreenState extends State<MainMenuScreen>
     // вместе с открытым плеером, чтобы новые цвета применились сразу.
     return ListenableBuilder(
       listenable: widget.settings,
-      builder: (context, _) => Scaffold(
-        backgroundColor: AppColors.background,
-        body: AnimatedBuilder(
-          animation: _playerAnim,
-          builder: (context, _) {
-            final t = Curves.easeInOutCubic.transform(_playerAnim.value);
-            return Stack(
-              children: [
-                // Меню гаснет под наползающим плеером (быстрее, чем
-                // появляется плеер, — так в середине перехода не двоится
-                // текст).
-                if (_playerAnim.value < 1)
-                  Positioned.fill(
-                    child: Opacity(
-                      opacity: (1 - t) * (1 - t),
-                      child: _menuLayer(),
+      builder: (context, _) => PopScope<Object?>(
+        // Системная «назад» не должна закрывать приложение: сначала
+        // сворачиваем плеер, потом уводим задачу в фон.
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          _handleBack();
+        },
+        child: Scaffold(
+          backgroundColor: AppColors.background,
+          body: AnimatedBuilder(
+            animation: _playerAnim,
+            builder: (context, _) {
+              final t = Curves.easeInOutCubic.transform(_playerAnim.value);
+              return Stack(
+                children: [
+                  // Меню гаснет под наползающим плеером (быстрее, чем
+                  // появляется плеер, — так в середине перехода не двоится
+                  // текст).
+                  if (_playerAnim.value < 1)
+                    Positioned.fill(
+                      child: Opacity(
+                        opacity: (1 - t) * (1 - t),
+                        child: _menuLayer(),
+                      ),
                     ),
-                  ),
-                if (_playerMounted) _playerLayer(t),
-              ],
-            );
-          },
+                  if (_playerMounted) _playerLayer(t),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -424,6 +478,8 @@ class _MainMenuScreenState extends State<MainMenuScreen>
               child: PlayerScreen(
                 controller: _playback,
                 onCollapse: _closePlayer,
+                onCollapseDrag: _dragPlayerCollapse,
+                onCollapseDragEnd: _endPlayerDrag,
               ),
             ),
           ),

@@ -7,10 +7,14 @@
         android:maxSdkVersion="32"/>
     <!-- Эквалайзер подключается к общему аудиовыходу. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <!-- Android 13+: без этого разрешения системная панель управления
+         воспроизведением не показывается (сам звук продолжает играть). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application
         android:label="Verve player"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -33,6 +37,12 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Кнопки уведомления (play/pause, next, repeat...) приходят сюда.
+             Приёмник не открывает приложение: команда уходит в работающий
+             Flutter-движок. -->
+        <receiver
+            android:name=".MediaActionReceiver"
+            android:exported="false"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

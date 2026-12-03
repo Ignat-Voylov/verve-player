@@ -465,21 +465,6 @@ Future<TrackCoverChoice?> askTrackCover(
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      TextButton.icon(
-                        onPressed: () =>
-                            Navigator.of(dialogContext)
-                                .pop(const TrackCoverChoice.random()),
-                        icon: const Icon(Icons.casino_outlined, size: 16),
-                        label: Text(L10n.t("Случайная", "Random")),
-                        style: TextButton.styleFrom(
-                          foregroundColor: AppColors.purpleLight,
-                          textStyle: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
                     ],
                   ),
                   if (error != null) ...[

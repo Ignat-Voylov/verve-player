@@ -110,12 +110,13 @@ void main() {
       expect(defaultCoverAssets, contains(key.substring(6)));
       keys.add(key);
     }
-    // Хэш распределяет треки по всем трём картинкам.
-    expect(keys.length, 3);
+    // Плейсхолдер один — логотип RANDOM1.
+    expect(defaultCoverAssets.length, 1);
+    expect(keys, {'asset:assets/covers/RANDOM1.png'});
     expect(defaultCoverFor("same"), defaultCoverFor("same"));
   });
 
-  test('новая музыка получает случайную встроенную обложку', () async {
+  test('новая музыка получает логотип-заглушку', () async {
     final audio = _FakeAudio();
     final library = MusicLibrary(
       store: audio,
@@ -130,8 +131,8 @@ void main() {
     ]);
     expect(added, 2);
     for (final track in library.tracks) {
-      expect(track.cover, isNotNull);
-      expect(track.cover, startsWith("asset:"));
+      expect(track.cover, 'asset:assets/covers/RANDOM1.png');
+      expect(track.customCover, isFalse);
     }
   });
 
@@ -170,30 +171,6 @@ void main() {
     // Удаление трека чистит и файл обложки.
     await second.removeTrack(second.userTracks.single);
     expect(covers.saved.containsKey(key), isFalse);
-  });
-
-  test('«Случайная» меняет картинку и запоминается', () async {
-    final audio = _FakeAudio()..seed("/music", ["A - One.mp3"]);
-    final covers = _FakeCovers();
-    final library = MusicLibrary(
-      store: audio,
-      covers: covers,
-      seedBuiltInSamples: false,
-    );
-    await library.init();
-
-    final before = library.userTracks.single.cover;
-    await library.setRandomCover(library.userTracks.single);
-    final after = library.userTracks.single.cover;
-    expect(after, isNot(before));
-
-    final second = MusicLibrary(
-      store: audio,
-      covers: covers,
-      seedBuiltInSamples: false,
-    );
-    await second.init();
-    expect(second.userTracks.single.cover, after);
   });
 
   test('встроенная обложка не меняется при смене папки', () async {

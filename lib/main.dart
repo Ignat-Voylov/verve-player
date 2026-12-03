@@ -59,7 +59,13 @@ class _PodcastAppState extends State<PodcastApp>
     _settings.addListener(_syncEqualizer);
     _playback.addListener(_syncEqualizerPlayback);
     // Читаем папку и сохранённое избранное, пока играет заставка.
-    unawaited(_library.init().then((_) => _library.startAutoRefresh()));
+    // После чтения возвращаем последний трек и позицию (но не запускаем звук).
+    unawaited(
+      _library.init().then((_) async {
+        await _playback.restore();
+        await _library.startAutoRefresh();
+      }),
+    );
     // Разрешение на музыку спрашиваем после первого кадра: диалог должен
     // появиться поверх уже открытого окна.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -112,6 +118,8 @@ class _PodcastAppState extends State<PodcastApp>
     super.didChangeAppLifecycleState(state);
     if (state != AppLifecycleState.resumed) {
       // В фоне не сканируем папки — только при возвращении на экран.
+      // Заодно фиксируем позицию: процесс могут выгрузить в любой момент.
+      unawaited(_playback.persistNow());
       _library.pauseAutoRefresh();
       return;
     }

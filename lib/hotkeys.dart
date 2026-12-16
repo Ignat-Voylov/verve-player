@@ -36,43 +36,43 @@ extension HotkeyActionInfo on HotkeyAction {
       "Громкость приложения ниже",
       "App volume down",
     ),
-    HotkeyAction.shuffle => L10n.t("Случайный трек", "Shuffle"),
+    HotkeyAction.shuffle => L10n.t("Случайный порядок", "Shuffle"),
     HotkeyAction.repeat => L10n.t("Повтор", "Repeat"),
     HotkeyAction.collapse => L10n.t("Свернуть плеер", "Collapse player"),
   };
 
   String get hint => switch (this) {
     HotkeyAction.playPause => L10n.t(
-      "Работает и в меню, и в плеере",
-      "Works in the menu and the player",
+      "Ставит на паузу и снова включает — в меню и в плеере",
+      "Pauses and resumes — in the menu and in the player",
     ),
     HotkeyAction.seekBack => L10n.t(
-      "На шаг перемотки из раздела «Остальное»",
-      "By the seek step from the Other section",
+      "Отматывает назад на столько секунд, сколько выбрано в «Остальном»",
+      "Rewinds by the number of seconds chosen in Other",
     ),
     HotkeyAction.seekForward => L10n.t(
-      "На шаг перемотки из раздела «Остальное»",
-      "By the seek step from the Other section",
+      "Отматывает вперёд на столько секунд, сколько выбрано в «Остальном»",
+      "Fast-forwards by the number of seconds chosen in Other",
     ),
     HotkeyAction.volumeUp => L10n.t(
-      "Шаг 5 %, системную громкость не трогает",
-      "5 % steps, never touches system volume",
+      "Делает звук Verve громче на 5 % — громкость системы не меняется",
+      "Makes Verve 5 % louder — system volume stays untouched",
     ),
     HotkeyAction.volumeDown => L10n.t(
-      "Шаг 5 %, системную громкость не трогает",
-      "5 % steps, never touches system volume",
+      "Делает звук Verve тише на 5 % — громкость системы не меняется",
+      "Makes Verve 5 % quieter — system volume stays untouched",
     ),
     HotkeyAction.shuffle => L10n.t(
-      "Включает и выключает случайный порядок",
-      "Turns random order on and off",
+      "Перемешивает треки: следующий выбирается случайно, без повторов в круге",
+      "Shuffles tracks: the next one is random, with no repeats within a cycle",
     ),
     HotkeyAction.repeat => L10n.t(
-      "Выкл. → весь список → один трек",
-      "Off → whole list → one track",
+      "Переключает повтор: выключен → весь список → один трек",
+      "Switches repeat: off → whole list → one track",
     ),
     HotkeyAction.collapse => L10n.t(
-      "Сворачивает полноэкранный плеер в мини-плеер",
-      "Collapses the full-screen player to the mini player",
+      "Плавно опускает плеер вниз, в мини-плеер",
+      "Slides the player down into the mini player",
     ),
   };
 

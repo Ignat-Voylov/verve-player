@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ^3.13.3
@@ -33,6 +33,14 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   audioplayers: ^6.0.0
+  # Windows-движок с эквалайзером. На телефоне и в браузере остаётся
+  # audioplayers; media_kit подключается только на Windows.
+  media_kit: ^1.2.6
+  media_kit_libs_windows_audio: ^1.0.9
+  # media_kit тянет image 4.11, который требует более новый dart:io, чем
+  # у текущего Flutter. Фиксируем совместимую версию — она нужна только
+  # для разбора обложек внутри media_kit.
+  image: 4.5.4
   lottie: ^3.1.0 # <-- Пакет для чтения JSON-анимаций
 
   # The following adds the Cupertino Icons font to your application.
@@ -68,12 +76,6 @@ flutter:
     - assets/anim/
     - assets/covers/
     - assets/skin/
-    - assets/previous.json
-    - assets/next.json
-    - assets/play.json
-    - assets/pause.json
-    - assets/download.json
-    - assets/more.json
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg

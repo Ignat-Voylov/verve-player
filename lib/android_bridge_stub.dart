@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 bool get isAndroidPlatform => false;
 bool get isMobilePlatform => false;
+bool get isWindowsPlatform => false;
 
 Stream<void> get androidOpenPlayerEvents => const Stream<void>.empty();
 
@@ -23,6 +24,8 @@ Future<void> updateAndroidMediaSession({
   required int durationMs,
   required String repeatMode,
   required bool shuffle,
+  String? repeatLabel,
+  String? shuffleLabel,
   Uint8List? artwork,
 }) async {}
 

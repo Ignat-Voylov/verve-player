@@ -1,10 +1,17 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show Color;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_theme.dart';
 import 'hotkeys.dart';
 import 'l10n.dart';
 import 'skins.dart';
+
+// СОРТИРОВКА БИБЛИОТЕКИ
+// Выбор общий для компьютера и телефона и сохраняется на диск: приложение
+// открывается в том же порядке, в котором его оставили. По умолчанию —
+// по дате добавления, новые треки сверху.
+enum TrackSort { added, alphabet, duration }
 
 // ЯЗЫК ИНТЕРФЕЙСА
 // Переведены два языка: русский и английский. Код нужен для MaterialApp,
@@ -32,6 +39,20 @@ class AppSettings extends ChangeNotifier {
   static const String _customSkinKey = "customSkin";
   static const String _discordOnKey = "discordOn";
   static const String _discordIdKey = "discordId";
+  static const String _scaleKey = "uiScale";
+  static const String _sortKey = "trackSort";
+  static const String _crossfadeKey = "crossfadeSeconds";
+  static const String _customColorsKey = "customColorsOn";
+  static const String _customPrimaryKey = "customPrimary";
+  static const String _customSecondaryKey = "customSecondary";
+  static const String _backgroundGradientKey = "backgroundGradient";
+
+  // Свои цвета: основной (акцент) и второстепенный (фон).
+  static const Color defaultCustomPrimary = Color(0xFFA855F7);
+  static const Color defaultCustomSecondary = Color(0xFF151515);
+
+  static const int crossfadeMin = 0;
+  static const int crossfadeMax = 12;
 
   // ШАГ ПЕРЕМОТКИ
   // Им пользуются стрелки ← → в полноэкранном плеере.
@@ -50,6 +71,20 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  // КРОССФЕЙД
+  // Сколько секунд до конца текущего трека начинать плавный переход.
+  // 0 — обычная смена сразу после окончания, как раньше.
+  int _crossfadeSeconds = 0;
+  int get crossfadeSeconds => _crossfadeSeconds;
+
+  void setCrossfadeSeconds(int seconds) {
+    final next = seconds.clamp(crossfadeMin, crossfadeMax);
+    if (next == _crossfadeSeconds) return;
+    _crossfadeSeconds = next;
+    _persist();
+    notifyListeners();
+  }
+
   // СКИН
   // Тёмный — по умолчанию, белый включается на вкладке «Skins».
   AppSkin _skin = AppSkin.dark;
@@ -59,8 +94,24 @@ class AppSettings extends ChangeNotifier {
   String? _customSkin;
   String? get customSkin => _customSkin;
 
+  // СВОИ ЦВЕТА
+  // Отдельный режим: пользователь задаёт акцент и фон, палитра собирается
+  // из них. Работает и на телефоне, где папок со скинами нет.
+  bool _customColors = false;
+  bool get customColors => _customColors;
+
+  Color _customPrimary = defaultCustomPrimary;
+  Color get customPrimary => _customPrimary;
+
+  Color _customSecondary = defaultCustomSecondary;
+  Color get customSecondary => _customSecondary;
+
+  VervePalette get customPalette =>
+      paletteFromColors(_customPrimary, _customSecondary);
+
   // Подпись текущего выбора для указателя разделов.
   String get skinLabel {
+    if (_customColors) return L10n.t("Свои цвета", "Custom colors");
     if (_customSkin != null) {
       return SkinManager.instance.active?.name ?? _customSkin!;
     }
@@ -69,11 +120,26 @@ class AppSettings extends ChangeNotifier {
         : L10n.t("Тёмный", "Dark");
   }
 
+  // Приоритет палитры: свои цвета → папка скина → встроенная тема.
+  void _applyPalette() {
+    if (_customColors) {
+      AppColors.usePalette(customPalette);
+      return;
+    }
+    final active = SkinManager.instance.active;
+    if (_customSkin != null && active != null) {
+      AppColors.usePalette(active.palette);
+    } else {
+      AppColors.use(_skin);
+    }
+  }
+
   void setSkin(AppSkin skin) {
-    final hadCustom = _customSkin != null;
+    final hadCustom = _customSkin != null || _customColors;
     if (skin == _skin && !hadCustom) return;
     _skin = skin;
     _customSkin = null;
+    _customColors = false;
     SkinManager.instance.deactivate();
     // Палитра — глобальная, поэтому применяем её сразу: все экраны читают
     // цвета через AppColors и перерисуются после notifyListeners.
@@ -86,8 +152,66 @@ class AppSettings extends ChangeNotifier {
     final applied = await SkinManager.instance.activate(skin);
     if (!applied) return;
     _customSkin = skin.folder;
+    _customColors = false;
     _skin = skin.isLight ? AppSkin.light : AppSkin.dark;
     AppColors.usePalette(skin.palette);
+    _persist();
+    notifyListeners();
+  }
+
+  // Включение режима своих цветов снимает выбор папки скина: две палитры
+  // одновременно не применяются.
+  void setCustomColors(bool enabled) {
+    if (enabled == _customColors) return;
+    _customColors = enabled;
+    if (enabled) {
+      _customSkin = null;
+      SkinManager.instance.deactivate();
+    }
+    _applyPalette();
+    _persist();
+    notifyListeners();
+  }
+
+  void setCustomPrimary(Color color) {
+    if (color == _customPrimary && _customColors) return;
+    _customPrimary = color;
+    _customColors = true;
+    _customSkin = null;
+    SkinManager.instance.deactivate();
+    _applyPalette();
+    _persist();
+    notifyListeners();
+  }
+
+  void setCustomSecondary(Color color) {
+    if (color == _customSecondary && _customColors) return;
+    _customSecondary = color;
+    _customColors = true;
+    _customSkin = null;
+    SkinManager.instance.deactivate();
+    _applyPalette();
+    _persist();
+    notifyListeners();
+  }
+
+  void resetCustomColors() {
+    _customPrimary = defaultCustomPrimary;
+    _customSecondary = defaultCustomSecondary;
+    _applyPalette();
+    _persist();
+    notifyListeners();
+  }
+
+  // ГРАДИЕНТНЫЙ ФОН
+  // Мягкое свечение обложки позади меню и плеера. Раньше оно было всегда;
+  // теперь его можно выключить и оставить ровный фон текущего скина.
+  bool _backgroundGradient = true;
+  bool get backgroundGradient => _backgroundGradient;
+
+  void setBackgroundGradient(bool enabled) {
+    if (enabled == _backgroundGradient) return;
+    _backgroundGradient = enabled;
     _persist();
     notifyListeners();
   }
@@ -95,9 +219,10 @@ class AppSettings extends ChangeNotifier {
   // Перечитывает папки скинов и применяет свежие картинки/цвета.
   Future<void> reloadSkins() async {
     await SkinManager.instance.refresh();
-    final active = SkinManager.instance.active;
-    if (active != null) {
-      AppColors.usePalette(active.palette);
+    if (_customColors) {
+      _applyPalette();
+    } else if (SkinManager.instance.active != null && _customSkin != null) {
+      _applyPalette();
     } else if (_customSkin != null) {
       // Папку удалили — возвращаемся к встроенному скину.
       _customSkin = null;
@@ -113,6 +238,20 @@ class AppSettings extends ChangeNotifier {
     if (created == null) return null;
     await setCustomSkin(created);
     return created;
+  }
+
+  // Удаляет папку скина. Если она была активной, включается встроенная тема.
+  Future<bool> deleteCustomSkin(CustomSkin skin) async {
+    final wasActive = _customSkin == skin.folder;
+    final removed = await SkinManager.instance.deleteSkin(skin);
+    if (!removed) return false;
+    if (wasActive) {
+      _customSkin = null;
+      if (!_customColors) AppColors.use(_skin);
+      _persist();
+      notifyListeners();
+    }
+    return true;
   }
 
   // ЯЗЫК
@@ -159,8 +298,10 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Читаем сохранённые язык и скин. Вызывается один раз до runApp.
-  Future<void> load() async {
+  // Читаем сохранённые язык, скин и масштаб. Вызывается один раз до runApp.
+  // phone — окно телефона: для него стандартный масштаб 75 %.
+  Future<void> load({bool phone = false}) async {
+    _phone = phone;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getString(_skinKey) == AppSkin.light.name) {
@@ -174,11 +315,34 @@ class AppSettings extends ChangeNotifier {
       // версии могли записать пустую строку до появления ID по умолчанию.
       final savedId = prefs.getString(_discordIdKey)?.trim() ?? '';
       _discordClientId = savedId.isEmpty ? defaultDiscordClientId : savedId;
+      // Масштаб сохраняется отдельно. Если его ещё нет, телефон стартует
+      // с 75 %, а остальные экраны — со 100 %.
+      final savedScale = prefs.getDouble(_scaleKey);
+      _uiScale = (savedScale ?? defaultUiScale)
+          .clamp(scaleMin, scaleMax)
+          .toDouble();
+      final savedSort = prefs.getString(_sortKey);
+      _trackSort = TrackSort.values.firstWhere(
+        (mode) => mode.name == savedSort,
+        orElse: () => TrackSort.added,
+      );
+      _crossfadeSeconds = (prefs.getInt(_crossfadeKey) ?? _crossfadeSeconds)
+          .clamp(crossfadeMin, crossfadeMax)
+          .toInt();
+      _customColors = prefs.getBool(_customColorsKey) ?? false;
+      _backgroundGradient = prefs.getBool(_backgroundGradientKey) ?? true;
+      _customPrimary = Color(
+        prefs.getInt(_customPrimaryKey) ?? defaultCustomPrimary.toARGB32(),
+      );
+      _customSecondary = Color(
+        prefs.getInt(_customSecondaryKey) ?? defaultCustomSecondary.toARGB32(),
+      );
       // Папки пользовательских скинов читаем до первого кадра: иначе
       // сохранённый скин применился бы с заметной задержкой.
       await SkinManager.instance.init();
       final saved = prefs.getString(_customSkinKey);
-      if (saved != null) {
+      // Если включены свои цвета, папка скина не активна: цвета важнее.
+      if (!_customColors && saved != null) {
         for (final skin in SkinManager.instance.skins) {
           if (skin.folder == saved) {
             if (await SkinManager.instance.activate(skin)) {
@@ -192,13 +356,13 @@ class AppSettings extends ChangeNotifier {
       // Хранилище недоступно (например, в тестах) — остаются значения
       // по умолчанию: тёмный скин и русский язык.
     }
-    final custom = SkinManager.instance.active;
-    if (_customSkin != null && custom != null) {
-      AppColors.usePalette(custom.palette);
-    } else {
+    if (_customColors) {
       _customSkin = null;
-      AppColors.use(_skin);
+      SkinManager.instance.deactivate();
+    } else if (_customSkin == null) {
+      SkinManager.instance.deactivate();
     }
+    _applyPalette();
     L10n.useEnglish(_language == AppLanguage.en);
   }
 
@@ -209,6 +373,13 @@ class AppSettings extends ChangeNotifier {
       await prefs.setString(_languageKey, _language.code);
       await prefs.setBool(_discordOnKey, _discordEnabled);
       await prefs.setString(_discordIdKey, _discordClientId);
+      await prefs.setDouble(_scaleKey, _uiScale);
+      await prefs.setString(_sortKey, _trackSort.name);
+      await prefs.setInt(_crossfadeKey, _crossfadeSeconds);
+      await prefs.setBool(_customColorsKey, _customColors);
+      await prefs.setBool(_backgroundGradientKey, _backgroundGradient);
+      await prefs.setInt(_customPrimaryKey, _customPrimary.toARGB32());
+      await prefs.setInt(_customSecondaryKey, _customSecondary.toARGB32());
       final custom = _customSkin;
       if (custom == null) {
         await prefs.remove(_customSkinKey);
@@ -282,9 +453,16 @@ class AppSettings extends ChangeNotifier {
   // МАСШТАБ ИНТЕРФЕЙСА
   // Всё приложение рисуется с этим множителем: и меню, и плеер, и настройки.
   // Alt + колесо мыши меняет его из любого места (см. InterfaceZoom).
-  static const double scaleMin = 0.75;
+  // На телефоне удобнее начинать с 75 %, на компьютере и планшете — со 100 %.
+  static const double scaleMin = 0.5;
   static const double scaleMax = 1.5;
   static const double scaleStep = 0.05;
+
+  // Телефон определяется до первого кадра по ширине окна. Планшет и
+  // компьютер остаются на 100 %.
+  bool _phone = false;
+  bool get isPhone => _phone;
+  double get defaultUiScale => _phone ? 0.75 : 1;
 
   double _uiScale = 1;
   double get uiScale => _uiScale;
@@ -296,10 +474,28 @@ class AppSettings extends ChangeNotifier {
     final next = double.parse(stepped.toStringAsFixed(2));
     if (next == _uiScale) return;
     _uiScale = next;
+    _persist();
     notifyListeners();
   }
 
-  void resetUiScale() => setUiScale(1);
+  void resetUiScale() => setUiScale(defaultUiScale);
+
+  // СОРТИРОВКА БИБЛИОТЕКИ
+  TrackSort _trackSort = TrackSort.added;
+  TrackSort get trackSort => _trackSort;
+
+  void setTrackSort(TrackSort sort) {
+    if (sort == _trackSort) return;
+    _trackSort = sort;
+    _persist();
+    notifyListeners();
+  }
+
+  String trackSortLabel(TrackSort sort) => switch (sort) {
+    TrackSort.added => L10n.t("По дате добавления", "Date added"),
+    TrackSort.alphabet => L10n.t("По алфавиту", "A–Z"),
+    TrackSort.duration => L10n.t("По длительности", "Duration"),
+  };
 
   // ГОРЯЧИЕ КЛАВИШИ
   // Одна комбинация на действие. Занятую комбинацию повторно не отдаём:

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'app_settings.dart';
 import 'app_theme.dart';
 import 'l10n.dart';
 import 'library/audio_store.dart' show PickedAudio;
@@ -7,6 +8,7 @@ import 'library/playlist.dart';
 import 'library_dialogs.dart';
 import 'music_library.dart';
 import 'playback_controller.dart';
+import 'track.dart';
 import 'widgets/drop_zone.dart';
 import 'widgets/track_list.dart';
 
@@ -15,10 +17,16 @@ import 'widgets/track_list.dart';
 // плейлисты и список треков. Файлы можно добавить кнопкой или перетащить
 // в окно.
 class LibraryView extends StatefulWidget {
-  const LibraryView({super.key, required this.library, required this.playback});
+  const LibraryView({
+    super.key,
+    required this.library,
+    required this.playback,
+    required this.settings,
+  });
 
   final MusicLibrary library;
   final PlaybackController playback;
+  final AppSettings settings;
 
   @override
   State<LibraryView> createState() => _LibraryViewState();
@@ -106,12 +114,13 @@ class _LibraryViewState extends State<LibraryView> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _library,
+      listenable: Listenable.merge([_library, widget.settings]),
       builder: (context, _) {
         final playlist = _playlist;
-        final tracks = playlist == null
+        final all = playlist == null
             ? _library.tracks
             : _library.tracksOf(playlist);
+        final tracks = _sorted(all);
         return DropZone(
           onFiles: _addDropped,
           child: Padding(
@@ -149,6 +158,32 @@ class _LibraryViewState extends State<LibraryView> {
         );
       },
     );
+  }
+
+  // Порядок строк задаёт и порядок воспроизведения: TrackList передаёт
+  // этот же список в playFrom. Сравнение названий — без учёта регистра.
+  List<Track> _sorted(List<Track> tracks) {
+    final result = List<Track>.of(tracks);
+    final mode = widget.settings.trackSort;
+    int byName(Track a, Track b) =>
+        a.title.toLowerCase().compareTo(b.title.toLowerCase());
+    switch (mode) {
+      case TrackSort.added:
+        result.sort((a, b) {
+          final fresh = _library.addedAtOf(b).compareTo(_library.addedAtOf(a));
+          return fresh != 0 ? fresh : byName(a, b);
+        });
+      case TrackSort.alphabet:
+        result.sort(byName);
+      case TrackSort.duration:
+        result.sort((a, b) {
+          final left = a.duration ?? Duration.zero;
+          final right = b.duration ?? Duration.zero;
+          final byLength = left.compareTo(right);
+          return byLength != 0 ? byLength : byName(a, b);
+        });
+    }
+    return result;
   }
 
   Widget _header(Playlist? playlist) {
@@ -249,6 +284,8 @@ class _LibraryViewState extends State<LibraryView> {
         tooltip: L10n.t("Перечитать папку", "Rescan folder"),
         onTap: _library.busy ? null : _library.refresh,
       ),
+      const SizedBox(width: 2),
+      _sortButton(),
       const SizedBox(width: 6),
       FilledButton.icon(
         onPressed: _library.busy ? null : _add,
@@ -293,6 +330,74 @@ class _LibraryViewState extends State<LibraryView> {
           ],
         );
       },
+    );
+  }
+
+  // Кнопка сортировки: раскрывает три варианта и подсвечивает текущий.
+  // Выбор хранится в AppSettings, поэтому одинаково работает на ПК и телефоне.
+  Widget _sortButton() {
+    final settings = widget.settings;
+    final current = settings.trackSort;
+    return PopupMenuButton<TrackSort>(
+      tooltip: L10n.t("Сортировка", "Sorting"),
+      color: AppColors.surface,
+      position: PopupMenuPosition.under,
+      onSelected: settings.setTrackSort,
+      itemBuilder: (context) => [
+        for (final sort in TrackSort.values)
+          PopupMenuItem(
+            value: sort,
+            height: 40,
+            child: Row(
+              children: [
+                Icon(
+                  sort == current ? Icons.check_rounded : Icons.sort_rounded,
+                  size: 16,
+                  color: sort == current
+                      ? AppColors.purpleLight
+                      : AppColors.inkDim,
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  settings.trackSortLabel(sort),
+                  style: TextStyle(
+                    color: sort == current
+                        ? AppColors.purpleLight
+                        : AppColors.ink,
+                    fontSize: 12.5,
+                    fontWeight: sort == current
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+      child: Container(
+        height: 38,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: AppColors.surface.withValues(alpha: 0.5),
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: AppColors.border.withValues(alpha: 0.7)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.sort_rounded, size: 17, color: AppColors.inkDim),
+            const SizedBox(width: 6),
+            Text(
+              settings.trackSortLabel(current),
+              style: TextStyle(
+                color: AppColors.ink,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

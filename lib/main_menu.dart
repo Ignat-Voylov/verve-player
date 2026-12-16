@@ -144,6 +144,12 @@ class _MainMenuScreenState extends State<MainMenuScreen>
     if (isMobilePlatform) return false;
     // В настройках открыто окно записи — клавиши принадлежат ему.
     if (widget.settings.hotkeyRecording) return false;
+    // Любой диалог (создание скина, выбор цвета, очередь) забирает клавиши
+    // себе: иначе Esc и буквы срабатывали бы за ним.
+    if (Navigator.of(context).canPop()) return false;
+    // Курсор стоит в текстовом поле: R, S и стрелки должны печататься,
+    // а не переключать случайный порядок и повтор.
+    if (_typingInTextField()) return false;
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
     final binding = HotkeyBinding.fromEvent(event);
     if (binding == null) return false;
@@ -181,6 +187,16 @@ class _MainMenuScreenState extends State<MainMenuScreen>
         break;
     }
     return true;
+  }
+
+  // Фокус внутри текстового поля: буквы и стрелки принадлежат полю ввода,
+  // а не глобальным горячим клавишам. EditableText — общий предок TextField
+  // и TextFormField, поэтому проверки достаточно для любых полей.
+  bool _typingInTextField() {
+    final focusContext = FocusManager.instance.primaryFocus?.context;
+    if (focusContext == null) return false;
+    if (focusContext.widget is EditableText) return true;
+    return focusContext.findAncestorWidgetOfExactType<EditableText>() != null;
   }
 
   // ПЕРЕТАСКИВАНИЕ ФАЙЛОВ
@@ -231,13 +247,31 @@ class _MainMenuScreenState extends State<MainMenuScreen>
       _playerMounted = true;
       _playerOpen = true;
     });
-    _playerAnim.forward();
+    // На телефоне карточка едет снизу линейно, чтобы совпадать с пальцем;
+    // на компьютере оставляем прежнее мягкое появление.
+    if (isMobilePlatform) {
+      _playerAnim.animateTo(
+        1,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      _playerAnim.forward();
+    }
   }
 
   void _closePlayer() {
     if (!_playerOpen) return;
     setState(() => _playerOpen = false);
-    _playerAnim.reverse();
+    if (isMobilePlatform) {
+      _playerAnim.animateTo(
+        0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeInCubic,
+      );
+    } else {
+      _playerAnim.reverse();
+    }
   }
 
   // Свайп вниз по открытому плееру: ведём анимацию за пальцем, чтобы
@@ -253,8 +287,38 @@ class _MainMenuScreenState extends State<MainMenuScreen>
       _closePlayer();
     } else if (mounted) {
       setState(() => _playerOpen = true);
-      _playerAnim.forward();
+      _playerAnim.animateTo(
+        1,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
     }
+  }
+
+  // Свайп вверх по мини-плееру: раскрываем полноэкранный плеер прямо под
+  // пальцем. Полный плеер монтируется сразу, но остаётся за нижним краем.
+  void _dragMiniExpand(double progress) {
+    final value = progress.clamp(0.0, 1.0);
+    if (!_playerMounted || !_playerOpen) {
+      setState(() {
+        _playerMounted = true;
+        _playerOpen = true;
+      });
+    }
+    _playerAnim.value = value;
+  }
+
+  void _endMiniExpand(bool open) {
+    if (!open) {
+      _closePlayer();
+      return;
+    }
+    if (!_playerOpen && mounted) setState(() => _playerOpen = true);
+    _playerAnim.animateTo(
+      1,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   // КНОПКА «НАЗАД» НА ТЕЛЕФОНЕ
@@ -293,19 +357,34 @@ class _MainMenuScreenState extends State<MainMenuScreen>
           body: AnimatedBuilder(
             animation: _playerAnim,
             builder: (context, _) {
-              final t = Curves.easeInOutCubic.transform(_playerAnim.value);
+              final t = _playerAnim.value;
+              // На телефоне затемнение меню привязано к пальцу и идёт
+              // линейно; на компьютере сохраняем прежнюю мягкую кривую.
+              final menuT = isMobilePlatform
+                  ? t
+                  : Curves.easeInOutCubic.transform(t);
               return Stack(
                 children: [
-                  // Меню гаснет под наползающим плеером (быстрее, чем
-                  // появляется плеер, — так в середине перехода не двоится
-                  // текст).
-                  if (_playerAnim.value < 1)
-                    Positioned.fill(
-                      child: Opacity(
-                        opacity: (1 - t) * (1 - t),
-                        child: _menuLayer(),
+                  // Меню остаётся в дереве даже под полностью раскрытым
+                  // плеером: иначе при свёртке список создавался заново и
+                  // прокрутка библиотеки прыгала к первым трекам. Offstage
+                  // убирает лишнюю отрисовку, но сохраняет состояние.
+                  Positioned.fill(
+                    key: const ValueKey('menu-layer'),
+                    child: Offstage(
+                      offstage: t >= 1,
+                      child: IgnorePointer(
+                        ignoring: _playerOpen,
+                        child: TickerMode(
+                          enabled: !_playerOpen,
+                          child: Opacity(
+                            opacity: (1 - menuT) * (1 - menuT),
+                            child: _menuLayer(),
+                          ),
+                        ),
                       ),
                     ),
+                  ),
                   if (_playerMounted) _playerLayer(t),
                 ],
               );
@@ -337,6 +416,7 @@ class _MainMenuScreenState extends State<MainMenuScreen>
           key: ValueKey(_tab),
           library: widget.library,
           playback: _playback,
+          settings: widget.settings,
         );
       case MenuTab.profile:
         return ProfileView(
@@ -359,15 +439,20 @@ class _MainMenuScreenState extends State<MainMenuScreen>
     final compact = MediaQuery.sizeOf(context).width < 700;
     return Stack(
       children: [
-        // Живой фон общий для меню и плеера.
+        // Живой фон общий для меню и плеера. Переключатель в настройках
+        // оставляет ровный фон скина, если свечение не нужно. Слот в Stack
+        // остаётся на месте всегда: иначе соседние дети сдвигаются по
+        // индексам, и всё меню пересоздаётся с потерей прокрутки.
         Positioned.fill(
-          child: ListenableBuilder(
-            listenable: _playback,
-            builder: (context, _) => LivingBackdrop(
-              image: _playback.coverArt?.image,
-              playing: _playback.isPlaying,
-            ),
-          ),
+          child: widget.settings.backgroundGradient
+              ? ListenableBuilder(
+                  listenable: _playback,
+                  builder: (context, _) => LivingBackdrop(
+                    image: _playback.coverArt?.image,
+                    playing: _playback.isPlaying,
+                  ),
+                )
+              : const SizedBox.shrink(),
         ),
         Positioned.fill(
           child: SafeArea(child: compact ? _compactMenu() : _wideMenu()),
@@ -413,12 +498,14 @@ class _MainMenuScreenState extends State<MainMenuScreen>
           child: MiniPlayer(
             controller: _playback,
             onExpand: _openPlayer,
+            onExpandDrag: _dragMiniExpand,
+            onExpandDragEnd: _endMiniExpand,
             compact: short,
           ),
         ),
         // В альбомной ориентации телефона боковой рельс занимает почти всю
         // высоту, и логотип в углу наезжает на нижнюю кнопку — прячем его.
-        if (!short) const Positioned(left: 30, bottom: 28, child: _Wordmark()),
+        if (!short) Positioned(left: 30, bottom: 28, child: _Wordmark()),
       ],
     );
   }
@@ -427,7 +514,10 @@ class _MainMenuScreenState extends State<MainMenuScreen>
   // тратим на боковой рельс, а снизу оставляем место под панель и плеер,
   // чтобы последние строки списка не прятались за ними.
   Widget _compactMenu() {
-    const miniBottom = BottomRail.height + 10;
+    // Панель вкладок чуть приподнята над системным жестом, а мини-плеер
+    // стоит над ней с прежним зазором.
+    const railBottom = 8.0;
+    const miniBottom = railBottom + BottomRail.height + 10;
     const miniHeight = 100.0;
     return Stack(
       children: [
@@ -446,12 +536,17 @@ class _MainMenuScreenState extends State<MainMenuScreen>
           left: 0,
           right: 0,
           bottom: miniBottom,
-          child: MiniPlayer(controller: _playback, onExpand: _openPlayer),
+          child: MiniPlayer(
+            controller: _playback,
+            onExpand: _openPlayer,
+            onExpandDrag: _dragMiniExpand,
+            onExpandDragEnd: _endMiniExpand,
+          ),
         ),
         Positioned(
           left: 0,
           right: 0,
-          bottom: 0,
+          bottom: railBottom,
           child: BottomRail(selected: _tab, onSelect: _selectTab),
         ),
       ],
@@ -463,27 +558,34 @@ class _MainMenuScreenState extends State<MainMenuScreen>
     child: _tabView(),
   );
 
-  // Плеер выезжает снизу и слегка увеличивается — как будто раскрывается
-  // из мини-плеера.
+  // На телефоне плеер выезжает снизу: смещение привязано к высоте экрана,
+  // поэтому карточка следует за пальцем и при раскрытии, и при сворачивании.
+  // На компьютере оставляем прежнее появление — лёгкий подъём и масштаб.
   Widget _playerLayer(double t) {
+    final height = MediaQuery.sizeOf(context).height;
+    final player = PlayerScreen(
+      controller: _playback,
+      showBackdrop: widget.settings.backgroundGradient,
+      onCollapse: _closePlayer,
+      onCollapseDrag: _dragPlayerCollapse,
+      onCollapseDragEnd: _endPlayerDrag,
+    );
     return Positioned.fill(
+      key: const ValueKey('player-layer'),
       child: IgnorePointer(
         ignoring: !_playerOpen,
-        child: Opacity(
-          opacity: t,
-          child: Transform.translate(
-            offset: Offset(0, 60 * (1 - t)),
-            child: Transform.scale(
-              scale: 0.97 + 0.03 * t,
-              child: PlayerScreen(
-                controller: _playback,
-                onCollapse: _closePlayer,
-                onCollapseDrag: _dragPlayerCollapse,
-                onCollapseDragEnd: _endPlayerDrag,
+        child: isMobilePlatform
+            ? Transform.translate(
+                offset: Offset(0, height * (1 - t)),
+                child: player,
+              )
+            : Opacity(
+                opacity: t,
+                child: Transform.translate(
+                  offset: Offset(0, 60 * (1 - t)),
+                  child: Transform.scale(scale: 0.97 + 0.03 * t, child: player),
+                ),
               ),
-            ),
-          ),
-        ),
       ),
     );
   }

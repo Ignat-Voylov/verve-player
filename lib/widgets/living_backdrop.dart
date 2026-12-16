@@ -55,6 +55,8 @@ class _LivingBackdropState extends State<LivingBackdrop>
             painter: _BackdropPainter(
               widget.image,
               Curves.easeInOut.transform(_drift.value),
+              AppColors.background,
+              AppColors.isLight,
             ),
             size: Size.infinite,
           );
@@ -65,15 +67,27 @@ class _LivingBackdropState extends State<LivingBackdrop>
 }
 
 class _BackdropPainter extends CustomPainter {
-  _BackdropPainter(this.image, this.t);
+  _BackdropPainter(this.image, this.t, this.background, this.isLight);
 
   final ui.Image? image;
   final double t;
+  // Цвет фона под полосой заголовка: верх живого фона растворяется в нём,
+  // чтобы между полосой окна и содержимым не было резкой границы.
+  final Color background;
+  final bool isLight;
 
   @override
   void paint(Canvas canvas, Size size) {
     final img = image;
-    if (img == null) return;
+    if (img == null) {
+      canvas.drawRect(Offset.zero & size, Paint()..color = background);
+      return;
+    }
+    // Обложка рисуется с запасом за края и может выйти за пределы фона
+    // (например, на полосу заголовка). При масштабе 100 % вокруг контента
+    // нет обрезки, поэтому ограничиваем рисование собственными границами.
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
     final fit = size.width / img.width > size.height / img.height
         ? size.width / img.width
         : size.height / img.height;
@@ -94,8 +108,8 @@ class _BackdropPainter extends CustomPainter {
     // симметричным и не «уезжает» в одну сторону.
     // На светлом скине картинку приглушаем и накрываем белой вуалью: так
     // фон остаётся светлым, а тёмный текст — читаемым.
-    final primary = AppColors.isLight ? 0.34 : 0.72;
-    final mirrored = AppColors.isLight ? 0.24 : 0.58;
+    final primary = isLight ? 0.34 : 0.72;
+    final mirrored = isLight ? 0.24 : 0.58;
     canvas.drawImageRect(
       img,
       src,
@@ -112,15 +126,28 @@ class _BackdropPainter extends CustomPainter {
       paint..color = const Color(0xFFFFFFFF).withValues(alpha: mirrored),
     );
     canvas.restore();
-    if (AppColors.isLight) {
+    if (isLight) {
       canvas.drawRect(
         Offset.zero & size,
         Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: 0.78),
       );
     }
+    // Верхняя кромка плавно уходит в цвет фона: своя полоса заголовка
+    // закрашена им же, поэтому стык не виден ни на тёмном, ни на светлом.
+    final fadeHeight = size.height * 0.18;
+    final fade = Paint()
+      ..shader = ui.Gradient.linear(Offset.zero, Offset(0, fadeHeight), [
+        background,
+        background.withValues(alpha: 0),
+      ]);
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, fadeHeight), fade);
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(_BackdropPainter oldDelegate) =>
-      oldDelegate.t != t || oldDelegate.image != image;
+      oldDelegate.t != t ||
+      oldDelegate.image != image ||
+      oldDelegate.background != background ||
+      oldDelegate.isLight != isLight;
 }

@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
@@ -24,10 +26,14 @@ class PlayerScreen extends StatefulWidget {
     required this.onCollapse,
     this.onCollapseDrag,
     this.onCollapseDragEnd,
+    this.showBackdrop = true,
   });
 
   final PlaybackController controller;
   final VoidCallback onCollapse;
+
+  // Градиентный фон из обложки: выключается в настройках.
+  final bool showBackdrop;
 
   // Свайп вниз: progress 0 — плеер открыт, 1 — полностью уехал вниз.
   final ValueChanged<double>? onCollapseDrag;
@@ -39,10 +45,90 @@ class PlayerScreen extends StatefulWidget {
 
 class _PlayerScreenState extends State<PlayerScreen> {
   double _dragDistance = 0;
+  Offset? _dragStart;
+  Offset? _lastPoint;
+  Duration? _lastTime;
+  int? _dragPointer;
+  bool _dragActive = false;
+  double _dragVelocity = 0;
+  double _dragHeight = 1;
+
+  // На телефоне жест сворачивания важнее прокрутки; на компьютере
+  // прокрутка остаётся, потому что там жест — это мышь, а не палец.
+  bool get _touchPlatform =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
 
   String _formatTime(Duration duration) {
     String twoDigits(int n) => n.toString().padLeft(2, "0");
     return "${duration.inMinutes}:${twoDigits(duration.inSeconds.remainder(60))}";
+  }
+
+  // СВАЙП ВНИЗ
+  // Listener видит события указателя даже там, где их обрабатывают кнопки
+  // или прокрутка. Поэтому жест работает в любом месте плеера, а не только
+  // на пустом фоне. Начинаем только при явном вертикальном движении вниз:
+  // обычное нажатие и горизонтальная перемотка плеер не сворачивают.
+  void _handlePointerDown(PointerDownEvent event) {
+    if (widget.onCollapseDrag == null || _dragPointer != null) return;
+    _dragPointer = event.pointer;
+    _dragHeight = (context.size?.height ?? MediaQuery.sizeOf(context).height)
+        .clamp(1.0, double.infinity);
+    _dragStart = event.position;
+    _lastPoint = event.position;
+    _lastTime = event.timeStamp;
+    _dragDistance = 0;
+    _dragVelocity = 0;
+    _dragActive = false;
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    final start = _dragStart;
+    if (event.pointer != _dragPointer || start == null) return;
+    final dx = event.position.dx - start.dx;
+    final dy = event.position.dy - start.dy;
+    final last = _lastPoint;
+    final lastTime = _lastTime;
+    if (last != null && lastTime != null) {
+      final micros = (event.timeStamp - lastTime).inMicroseconds;
+      if (micros > 0) {
+        _dragVelocity = (event.position.dy - last.dy) / micros * 1000000;
+      }
+    }
+    _lastPoint = event.position;
+    _lastTime = event.timeStamp;
+    if (!_dragActive) {
+      if (dy < 10 || dy < dx.abs()) return;
+      _dragActive = true;
+    }
+    _dragDistance = dy < 0 ? 0 : dy;
+    widget.onCollapseDrag!((_dragDistance / _dragHeight).clamp(0.0, 1.0));
+  }
+
+  void _handlePointerUp(PointerUpEvent event) {
+    if (event.pointer != _dragPointer) return;
+    final started = _dragActive;
+    final close =
+        started && (_dragDistance > _dragHeight * 0.10 || _dragVelocity > 500);
+    _resetDrag();
+    if (started) widget.onCollapseDragEnd?.call(close);
+  }
+
+  void _handlePointerCancel(PointerCancelEvent event) {
+    if (event.pointer != _dragPointer) return;
+    final started = _dragActive;
+    _resetDrag();
+    if (started) widget.onCollapseDragEnd?.call(false);
+  }
+
+  void _resetDrag() {
+    _dragPointer = null;
+    _dragStart = null;
+    _lastPoint = null;
+    _lastTime = null;
+    _dragDistance = 0;
+    _dragActive = false;
+    _dragVelocity = 0;
   }
 
   @override
@@ -53,7 +139,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
         listenable: widget.controller,
         builder: (context, _) {
           final playback = widget.controller;
-          final palette = playback.coverArt?.palette ?? CoverPalette.fallback;
+          final palette =
+              playback.coverArt?.palette ?? AppColors.accentCoverPalette;
           return LayoutBuilder(
             builder: (context, constraints) {
               // В минимальном окне 835×610 обычная раскладка не влезает по
@@ -63,11 +150,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
               return Stack(
                 children: [
                   // Живой фон: размытая и окрашенная обложка, медленно «дышит».
+                  // Слот занимает место всегда: при выключенном градиенте
+                  // остаётся прозрачная заглушка без пересоздания содержимого.
                   Positioned.fill(
-                    child: LivingBackdrop(
-                      image: playback.coverArt?.image,
-                      playing: playback.isPlaying,
-                    ),
+                    child: widget.showBackdrop
+                        ? LivingBackdrop(
+                            image: playback.coverArt?.image,
+                            playing: playback.isPlaying,
+                          )
+                        : const SizedBox.shrink(),
                   ),
                   SafeArea(
                     child: LayoutBuilder(
@@ -77,14 +168,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         // время и кнопки. На телефоне вертикальная полоска
                         // громкости живёт в оверлее рядом с динамиком.
                         final Widget centered = SingleChildScrollView(
+                          // На телефоне вертикальный жест принадлежит
+                          // сворачиванию плеера, а не прокрутке. Иначе
+                          // ScrollView выигрывает арену жестов и свайп вниз
+                          // не срабатывает даже при пустом месте на экране.
+                          // На компьютере прокрутка остаётся: там жест
+                          // мышью не должен ломать маленькое окно.
+                          physics:
+                              widget.onCollapseDrag == null || !_touchPlatform
+                              ? null
+                              : const NeverScrollableScrollPhysics(),
                           child: ConstrainedBox(
                             constraints: BoxConstraints(
                               minHeight: safe.maxHeight,
                             ),
                             child: Padding(
-                              padding: EdgeInsets.only(
-                                top: metrics.topPadding,
-                              ),
+                              padding: EdgeInsets.only(top: metrics.topPadding),
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
@@ -105,38 +204,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           ),
                         );
                         // Свайп вниз в любом месте плеера ведёт свёртку за
-                        // пальцем. Список не прокручивается, когда контент
-                        // помещается, поэтому жест доходит до этого слоя.
+                        // пальцем. Прокрутка на телефоне отключена, а
+                        // Listener не участвует в арене жестов, поэтому
+                        // движение всегда доходит до обработчика.
                         final Widget body = widget.onCollapseDrag == null
                             ? centered
-                            : GestureDetector(
+                            : Listener(
                                 behavior: HitTestBehavior.translucent,
-                                onVerticalDragStart: (_) => _dragDistance = 0,
-                                onVerticalDragUpdate: (details) {
-                                  _dragDistance += details.delta.dy;
-                                  if (_dragDistance < 0) _dragDistance = 0;
-                                  final height = constraints.maxHeight;
-                                  widget.onCollapseDrag!(
-                                    height <= 0
-                                        ? 0
-                                        : (_dragDistance / height).clamp(
-                                            0.0,
-                                            1.0,
-                                          ),
-                                  );
-                                },
-                                onVerticalDragEnd: (details) {
-                                  final close =
-                                      _dragDistance >
-                                          constraints.maxHeight * 0.18 ||
-                                      (details.primaryVelocity ?? 0) > 700;
-                                  _dragDistance = 0;
-                                  widget.onCollapseDragEnd?.call(close);
-                                },
-                                onVerticalDragCancel: () {
-                                  _dragDistance = 0;
-                                  widget.onCollapseDragEnd?.call(false);
-                                },
+                                onPointerDown: _handlePointerDown,
+                                onPointerMove: _handlePointerMove,
+                                onPointerUp: _handlePointerUp,
+                                onPointerCancel: _handlePointerCancel,
                                 child: centered,
                               );
                         return Stack(
@@ -153,6 +231,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 child: _CollapseButton(
                                   onTap: widget.onCollapse,
                                 ),
+                              ),
+                            ),
+                            // Что сыграет дальше: порядок с учётом повтора и
+                            // случайного режима.
+                            Positioned(
+                              top: 4,
+                              right: 10,
+                              child: _QueueButton(
+                                onTap: () => _openQueue(playback),
                               ),
                             ),
                           ],
@@ -183,7 +270,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: Tooltip(
-        message: L10n.t("Открыть обложку", "Open cover"),
+        message: L10n.t("Посмотреть обложку крупнее", "View the cover larger"),
         waitDuration: const Duration(milliseconds: 600),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -314,6 +401,31 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
+  // ОЧЕРЕДЬ
+  // Показывает текущий трек и реальный порядок следующих: соседей по
+  // списку, остаток случайного круга или повтор одного трека.
+  Future<void> _openQueue(PlaybackController playback) async {
+    if (!playback.hasTrack) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: AppColors.surface,
+          content: Text(
+            L10n.t("Очередь пока пуста", "The queue is empty"),
+            style: TextStyle(color: AppColors.ink),
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.62),
+      builder: (_) => _QueueDialog(controller: playback),
+    );
+  }
+
   Widget _trackTitle(Track track, _PlayerMetrics metrics) => Column(
     children: [
       Text(
@@ -408,8 +520,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   icon: Icons.shuffle_rounded,
                   active: playback.shuffle,
                   tooltip: playback.shuffle
-                      ? L10n.t("Случайный порядок включён", "Shuffle is on")
-                      : L10n.t("Случайный порядок выключен", "Shuffle is off"),
+                      ? L10n.t(
+                          "Случайный порядок включён: треки идут вперемешку",
+                          "Shuffle is on: tracks play in random order",
+                        )
+                      : L10n.t(
+                          "Случайный порядок выключен: треки идут по списку",
+                          "Shuffle is off: tracks play in list order",
+                        ),
                   onTap: playback.toggleShuffle,
                   size: metrics.toggleSize,
                   iconSize: metrics.toggleIconSize,
@@ -460,9 +578,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   String _repeatTooltip(PlaybackController playback) {
     return switch (playback.repeatMode) {
-      PlaybackRepeat.off => L10n.t("Повтор выключен", "Repeat is off"),
-      PlaybackRepeat.all => L10n.t("Повтор всего списка", "Repeat all"),
-      PlaybackRepeat.one => L10n.t("Повтор одного трека", "Repeat one"),
+      PlaybackRepeat.off => L10n.t(
+        "Повтор выключен: после последнего трека музыка остановится",
+        "Repeat is off: playback stops after the last track",
+      ),
+      PlaybackRepeat.all => L10n.t(
+        "Повтор всего списка: после последнего трека снова первый",
+        "Repeat all: the first track follows the last one",
+      ),
+      PlaybackRepeat.one => L10n.t(
+        "Повтор одного трека: он играет снова и снова",
+        "Repeat one: the same track keeps playing",
+      ),
     };
   }
 }
@@ -734,4 +861,516 @@ class _CollapseButtonState extends State<_CollapseButton> {
       ),
     );
   }
+}
+
+class _QueueButton extends StatefulWidget {
+  const _QueueButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  State<_QueueButton> createState() => _QueueButtonState();
+}
+
+class _QueueButtonState extends State<_QueueButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: L10n.t("Что сыграет дальше", "What plays next"),
+      waitDuration: const Duration(milliseconds: 500),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 15),
+            decoration: BoxDecoration(
+              color: _hover
+                  ? AppColors.purple.withValues(alpha: 0.28)
+                  : AppColors.surface.withValues(alpha: 0.92),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: _hover
+                    ? AppColors.purpleLight
+                    : AppColors.purple.withValues(alpha: 0.55),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.queue_music_rounded,
+                  size: 23,
+                  color: _hover ? AppColors.ink : AppColors.purpleLight,
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  L10n.t("Очередь", "Queue"),
+                  style: TextStyle(
+                    color: AppColors.ink,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ОКНО ОЧЕРЕДИ
+// Живёт на тех же данных, что и плеер, поэтому список обновляется сам,
+// когда трек меняется или включается повтор.
+class _QueueDialog extends StatelessWidget {
+  const _QueueDialog({required this.controller});
+
+  final PlaybackController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.72;
+    return Dialog(
+      backgroundColor: AppColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: AppColors.border),
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: 460, maxHeight: maxHeight),
+        child: ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) {
+            final upcoming = controller.upcomingTracks;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 15, 8, 10),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.queue_music_rounded,
+                        size: 20,
+                        color: AppColors.purple,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              L10n.t("Очередь", "Queue"),
+                              style: TextStyle(
+                                color: AppColors.ink,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _queueModeLabel(controller),
+                              style: TextStyle(
+                                color: AppColors.inkDim,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        tooltip: L10n.t("Закрыть", "Close"),
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 19,
+                          color: AppColors.inkDim,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: AppColors.border),
+                if (controller.historyTracks.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 10, 10, 4),
+                    child: Text(
+                      L10n.t("Ранее", "Played"),
+                      style: TextStyle(
+                        color: AppColors.inkDim,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 148),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                      itemCount: controller.historyTracks.length,
+                      itemBuilder: (context, index) {
+                        final history = controller.historyTracks;
+                        return Padding(
+                          padding: EdgeInsets.only(top: index == 0 ? 0 : 2),
+                          child: _QueueRow(
+                            track: history[index],
+                            label: "•",
+                            onTap: () => controller.playHistory(index),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  Divider(height: 1, color: AppColors.border),
+                ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                  child: _QueueRow(
+                    track: controller.track,
+                    label: L10n.t("Сейчас", "Now"),
+                    current: true,
+                  ),
+                ),
+                if (upcoming.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 10, 10, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            L10n.t("Дальше", "Next"),
+                            style: TextStyle(
+                              color: AppColors.inkDim,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ),
+                        if (controller.canEditQueue)
+                          Text(
+                            L10n.t(
+                              "Тяните строку вверх или вниз · свайп влево — убрать",
+                              "Drag a row up or down · swipe left to remove",
+                            ),
+                            style: TextStyle(
+                              color: AppColors.inkDim.withValues(alpha: 0.8),
+                              fontSize: 9.5,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                Flexible(
+                  child: upcoming.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                          child: Text(
+                            _queueEmptyLabel(controller),
+                            style: TextStyle(
+                              color: AppColors.inkDim,
+                              fontSize: 12,
+                              height: 1.4,
+                            ),
+                          ),
+                        )
+                      : controller.canEditQueue
+                      ? ReorderableListView.builder(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+                          itemCount: upcoming.length,
+                          buildDefaultDragHandles: false,
+                          onReorderItem: (oldIndex, newIndex) {
+                            controller.moveUpcoming(oldIndex, newIndex);
+                          },
+                          itemBuilder: (context, index) =>
+                              _queueItem(context, index, upcoming[index]),
+                        )
+                      : ListView.builder(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+                          itemCount: upcoming.length,
+                          itemBuilder: (context, index) => Padding(
+                            padding: EdgeInsets.only(top: index == 0 ? 0 : 2),
+                            child: _QueueRow(
+                              track: upcoming[index],
+                              number: index + 1,
+                              onTap: () => controller.playUpcoming(index),
+                            ),
+                          ),
+                        ),
+                ),
+                if (!controller.canEditQueue && upcoming.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+                    child: Text(
+                      _queueEditHint(controller),
+                      style: TextStyle(
+                        color: AppColors.inkDim,
+                        fontSize: 10.5,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _queueItem(BuildContext context, int index, Track track) {
+    // Строку тащим целиком, без отдельной ручки: на компьютере — сразу,
+    // на телефоне — после короткого удержания, чтобы обычная прокрутка
+    // списка продолжала работать.
+    final row = _QueueRow(
+      track: track,
+      number: index + 1,
+      onTap: () => controller.playUpcoming(index),
+    );
+    // Свайп влево убирает трек, а вертикальное движение переставляет.
+    return Dismissible(
+      key: ValueKey("queue-${track.id}-$index"),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 16),
+        decoration: BoxDecoration(
+          color: const Color(0xFFD13B45),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.delete_outline_rounded, size: 18, color: Colors.white),
+            const SizedBox(width: 6),
+            Text(
+              L10n.t("Убрать", "Remove"),
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+      onDismissed: (_) => controller.removeUpcoming(index),
+      child: _QueueDragStartListener(index: index, child: row),
+    );
+  }
+}
+
+// НАЧАЛО ПЕРЕТАСКИВАНИЯ СТРОКИ
+// Мышь и стилус хватают строку сразу — на компьютере список всё равно
+// прокручивается колесом. Пальцу нужно короткое удержание: иначе любой
+// вертикальный жест перехватывал бы прокрутку очереди.
+class _QueueDragStartListener extends StatelessWidget {
+  const _QueueDragStartListener({required this.index, required this.child});
+
+  final int index;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerDown: (event) {
+        final list = SliverReorderableList.maybeOf(context);
+        if (list == null) return;
+        final recognizer = event.kind == PointerDeviceKind.touch
+            ? DelayedMultiDragGestureRecognizer(
+                debugOwner: this,
+                delay: const Duration(milliseconds: 120),
+              )
+            : VerticalMultiDragGestureRecognizer(debugOwner: this);
+        list.startItemDragReorder(
+          index: index,
+          event: event,
+          recognizer: recognizer
+            ..gestureSettings = MediaQuery.maybeGestureSettingsOf(context),
+        );
+      },
+      child: child,
+    );
+  }
+}
+
+class _QueueRow extends StatelessWidget {
+  const _QueueRow({
+    required this.track,
+    this.number,
+    this.label,
+    this.current = false,
+    this.onTap,
+  });
+
+  final Track track;
+  final int? number;
+  final String? label;
+  final bool current;
+  // Клик по строке запускает трек (для «Дальше» и «Ранее»). Текущий
+  // трек остаётся без обработчика: он и так играет.
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final row = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: current
+            ? AppColors.purple.withValues(alpha: 0.1)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        border: current
+            ? Border.all(color: AppColors.purple.withValues(alpha: 0.45))
+            : null,
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 24,
+            child: Center(
+              child: current
+                  ? Icon(
+                      Icons.play_arrow_rounded,
+                      size: 18,
+                      color: AppColors.purple,
+                    )
+                  : Text(
+                      label ?? "$number",
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: AppColors.inkDim,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  track.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.ink,
+                    fontSize: 13,
+                    fontWeight: current ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+                if (track.artist.isNotEmpty) ...[
+                  const SizedBox(height: 1),
+                  Text(
+                    track.artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: AppColors.inkDim, fontSize: 11),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (track.duration != null) ...[
+            const SizedBox(width: 8),
+            Text(
+              _formatQueueTime(track.duration!),
+              style: TextStyle(color: AppColors.inkDim, fontSize: 11),
+            ),
+          ],
+        ],
+      ),
+    );
+    final onTap = this.onTap;
+    if (onTap == null) return row;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: row,
+      ),
+    );
+  }
+}
+
+String _formatQueueTime(Duration duration) {
+  String two(int value) => value.toString().padLeft(2, "0");
+  return "${duration.inMinutes}:${two(duration.inSeconds.remainder(60))}";
+}
+
+String _queueModeLabel(PlaybackController controller) {
+  final parts = <String>[];
+  if (controller.shuffle) {
+    parts.add(L10n.t("вперемешку", "shuffled"));
+  }
+  switch (controller.repeatMode) {
+    case PlaybackRepeat.off:
+      break;
+    case PlaybackRepeat.all:
+      parts.add(L10n.t("по кругу", "on repeat"));
+    case PlaybackRepeat.one:
+      parts.add(L10n.t("один трек", "one track"));
+  }
+  return parts.isEmpty
+      ? L10n.t("Треки идут по порядку", "Playing in order")
+      : L10n.t("Режим: ${parts.join(' • ')}", "Mode: ${parts.join(' • ')}");
+}
+
+String _queueEmptyLabel(PlaybackController controller) {
+  if (controller.repeatMode == PlaybackRepeat.one) {
+    return L10n.t(
+      "После текущего трека он начнётся снова.",
+      "The same track will start again after this one.",
+    );
+  }
+  if (controller.shuffle) {
+    return L10n.t(
+      "Круг закончен — следующий трек выберется случайно.",
+      "The cycle is complete — the next track will be chosen at random.",
+    );
+  }
+  return L10n.t(
+    "Это последний трек: дальше музыка остановится.",
+    "This is the last track: playback will stop after it.",
+  );
+}
+
+// Подсказка под списком, когда переставлять строки нельзя: в случайном
+// режиме порядок строит история, а при повторе одного трека следующий
+// всегда тот же. Объясняем это словами, а не просто запрещаем жест.
+String _queueEditHint(PlaybackController controller) {
+  if (controller.shuffle) {
+    return L10n.t(
+      "В случайном режиме порядок выбирается сам. Выключите перемешивание, чтобы двигать треки.",
+      "In shuffle mode the order picks itself. Turn shuffle off to move tracks.",
+    );
+  }
+  if (controller.repeatMode == PlaybackRepeat.one) {
+    return L10n.t(
+      "Включён повтор одного трека. Переключите повтор, чтобы менять очередь.",
+      "One-track repeat is on. Change the repeat mode to edit the queue.",
+    );
+  }
+  return L10n.t(
+    "Текущий трек остаётся на месте, остальные можно переставлять.",
+    "The current track stays in place; the rest can be reordered.",
+  );
 }

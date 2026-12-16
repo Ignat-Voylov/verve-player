@@ -24,7 +24,10 @@ class CoverPalette {
   /// Считаем «вес» каждого оттенка: насыщенные и светлые пиксели важнее
   /// тёмных и блёклых. Затем берём три самых весомых оттенка, достаточно
   /// далёких друг от друга по кругу цветов.
-  static CoverPalette fromRgba(Uint8List rgba) {
+  static CoverPalette fromRgba(
+    Uint8List rgba, {
+    CoverPalette fallback = CoverPalette.fallback,
+  }) {
     const bucketCount = 24; // шаг 15°
     final weights = List<double>.filled(bucketCount, 0);
     final sumR = List<double>.filled(bucketCount, 0);

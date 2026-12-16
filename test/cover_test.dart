@@ -118,11 +118,7 @@ void main() {
 
   test('новая музыка получает логотип-заглушку', () async {
     final audio = _FakeAudio();
-    final library = MusicLibrary(
-      store: audio,
-      covers: _FakeCovers(),
-      seedBuiltInSamples: false,
-    );
+    final library = MusicLibrary(store: audio, covers: _FakeCovers());
     await library.init();
 
     final added = await library.addPicked([
@@ -139,11 +135,7 @@ void main() {
   test('своя обложка сохраняется, переезжает с папкой и удаляется', () async {
     final audio = _FakeAudio()..seed("/music", ["A - One.mp3"]);
     final covers = _FakeCovers();
-    final library = MusicLibrary(
-      store: audio,
-      covers: covers,
-      seedBuiltInSamples: false,
-    );
+    final library = MusicLibrary(store: audio, covers: covers);
     await library.init();
 
     final track = library.userTracks.single;
@@ -156,11 +148,7 @@ void main() {
     expect(library.hasCustomCover(library.userTracks.single), isTrue);
 
     // Перезапуск: ключ читается из настроек.
-    final second = MusicLibrary(
-      store: audio,
-      covers: covers,
-      seedBuiltInSamples: false,
-    );
+    final second = MusicLibrary(store: audio, covers: covers);
     await second.init();
     expect(second.userTracks.single.cover, key);
 
@@ -176,11 +164,7 @@ void main() {
   test('встроенная обложка не меняется при смене папки', () async {
     final audio = _FakeAudio()..seed("/music", ["A - One.mp3"]);
     final covers = _FakeCovers();
-    final library = MusicLibrary(
-      store: audio,
-      covers: covers,
-      seedBuiltInSamples: false,
-    );
+    final library = MusicLibrary(store: audio, covers: covers);
     await library.init();
 
     final before = library.userTracks.single.cover;

@@ -1,16 +1,17 @@
 package com.example.verve
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
+import android.app.ActivityManager
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.audiofx.Equalizer
 import android.media.session.MediaSession
@@ -37,6 +38,14 @@ class MainActivity : FlutterActivity() {
     private var session: MediaSession? = null
     private var notificationManager: NotificationManager? = null
 
+    // Аудиофокус запрашивается один раз на приложение, а не каждым плеером:
+    // иначе во время кроссфейда входящий трек забирал бы фокус у уходящего.
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var hasAudioFocus = false
+    private var resumeAfterFocusGain = false
+
     // Нажатие на уведомление при холодном старте: Flutter забирает запрос,
     // когда главное меню уже готово открыть плеер.
     private var pendingOpenPlayer = false
@@ -50,6 +59,12 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private var commands: MethodChannel? = null
+
+        // Дополнительные кнопки системной панели Android 13+. Система берёт
+        // их из PlaybackState.customActions, поэтому повтор и перемешивание
+        // доступны прямо в шторке, а не только в уведомлении.
+        const val ACTION_REPEAT = "com.example.verve.REPEAT"
+        const val ACTION_SHUFFLE = "com.example.verve.SHUFFLE"
 
         // Команды из уведомления приходят в BroadcastReceiver и медиасессию.
         // MethodChannel можно дёргать только из главного потока.
@@ -69,6 +84,20 @@ class MainActivity : FlutterActivity() {
         if (intent?.action == ACTION_OPEN_PLAYER) pendingOpenPlayer = true
         super.onCreate(savedInstanceState)
         createNotificationChannel()
+        // Карточка в недавних приложениях: своё имя и фиолетовый цвет вместо
+        // стандартной подписи пакета. Иконка — та же, что на рабочем столе.
+        try {
+            val icon = BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher)
+            setTaskDescription(
+                ActivityManager.TaskDescription(
+                    "Verve",
+                    icon,
+                    0xFF1A1026.toInt(),
+                ),
+            )
+        } catch (_: Throwable) {
+            // Старые прошивки могут не поддерживать описание задачи.
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -208,6 +237,14 @@ class MainActivity : FlutterActivity() {
             override fun onSkipToNext() = sendCommand("mediaNext")
             override fun onSkipToPrevious() = sendCommand("mediaPrevious")
             override fun onSeekTo(pos: Long) = sendCommand("mediaSeekTo", pos)
+            // Android 13+ показывает эти кнопки в шторке, если они описаны
+            // в PlaybackState ниже.
+            override fun onCustomAction(action: String, extras: Bundle?) {
+                when (action) {
+                    ACTION_REPEAT -> sendCommand("mediaRepeat")
+                    ACTION_SHUFFLE -> sendCommand("mediaShuffle")
+                }
+            }
         })
         mediaSession.isActive = true
         session = mediaSession
@@ -223,12 +260,17 @@ class MainActivity : FlutterActivity() {
         val duration = (call.argument<Number>("durationMs") ?: 0).toLong()
         val repeatMode = call.argument<String>("repeatMode") ?: "off"
         val shuffle = call.argument<Boolean>("shuffle") ?: false
+        val repeatLabel = call.argument<String>("repeatLabel") ?: "Repeat"
+        val shuffleLabel = call.argument<String>("shuffleLabel") ?: "Shuffle"
         val artwork = call.argument<ByteArray>("artwork")
 
         val bitmap = artwork?.let { decodeArtwork(it) }
         val metadata = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+            .putString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST, artist)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, artist)
             .putLong(MediaMetadata.METADATA_KEY_DURATION, duration.coerceAtLeast(0))
             .apply {
                 if (bitmap != null) {
@@ -253,20 +295,37 @@ class MainActivity : FlutterActivity() {
         val playbackState = PlaybackState.Builder()
             .setActions(actions)
             .setState(state, position.coerceAtLeast(0), if (playing) 1f else 0f)
+            .addCustomAction(
+                PlaybackState.CustomAction.Builder(
+                    ACTION_REPEAT,
+                    repeatLabel,
+                    R.drawable.ic_media_repeat,
+                ).build(),
+            )
+            .addCustomAction(
+                PlaybackState.CustomAction.Builder(
+                    ACTION_SHUFFLE,
+                    shuffleLabel,
+                    R.drawable.ic_media_shuffle,
+                ).build(),
+            )
             .build()
         mediaSession.setPlaybackState(playbackState)
         mediaSession.isActive = true
+        syncAudioFocus(playing)
 
-        showNotification(
-            title = title,
-            artist = artist,
-            playing = playing,
-            position = position,
-            duration = duration,
-            repeatMode = repeatMode,
-            shuffle = shuffle,
-            artwork = bitmap,
-        )
+        // Панель собирается из общего состояния: служба сможет обновлять её
+        // и после того, как Flutter перестанет присылать кадры.
+        MediaNotificationState.token = mediaSession.sessionToken
+        MediaNotificationState.title = title
+        MediaNotificationState.artist = artist
+        MediaNotificationState.playing = playing
+        MediaNotificationState.position = position.coerceAtLeast(0)
+        MediaNotificationState.duration = duration.coerceAtLeast(0)
+        MediaNotificationState.repeatMode = repeatMode
+        MediaNotificationState.shuffle = shuffle
+        MediaNotificationState.artwork = bitmap
+        PlaybackService.sync(this)
     }
 
     private fun decodeArtwork(bytes: ByteArray): Bitmap? {
@@ -290,132 +349,104 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager = manager
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Verve playback",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "Track controls and playback state"
-            setShowBadge(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+    // АУДИОФОКУС
+    // Оба плеера audioplayers работают в режиме mixWithOthers и сами фокус не
+    // просят. Приложение берёт его один раз, когда начинается воспроизведение:
+    // так системные звонки и чужие плееры по-прежнему ставят Verve на паузу,
+    // но два трека во время кроссфейда не глушат друг друга.
+    private fun syncAudioFocus(playing: Boolean) {
+        if (playing) {
+            requestAudioFocus()
+        } else {
+            abandonAudioFocus()
         }
-        manager.createNotificationChannel(channel)
     }
 
-    private fun showNotification(
-        title: String,
-        artist: String,
-        playing: Boolean,
-        position: Long,
-        duration: Long,
-        repeatMode: String,
-        shuffle: Boolean,
-        artwork: Bitmap?,
-    ) {
-        requestNotificationPermission()
-        if (notificationManager == null) {
-            notificationManager =
-                getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private fun requestAudioFocus() {
+        if (hasAudioFocus) return
+        val manager = audioManager
+            ?: (getSystemService(Context.AUDIO_SERVICE) as AudioManager).also {
+                audioManager = it
+            }
+        val listener = AudioManager.OnAudioFocusChangeListener { change ->
+            handleAudioFocusChange(change)
         }
-        val mediaSession = session ?: return
-        val builder: Notification.Builder = if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-        ) {
-            Notification.Builder(this, CHANNEL_ID)
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val request = focusRequest
+                ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build(),
+                    )
+                    .setOnAudioFocusChangeListener(listener)
+                    .build()
+                    .also { focusRequest = it }
+            manager.requestAudioFocus(request)
+        } else {
+            legacyFocusListener = listener
+            @Suppress("DEPRECATION")
+            manager.requestAudioFocus(
+                listener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN,
+            )
+        }
+        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonAudioFocus() {
+        if (!hasAudioFocus) return
+        hasAudioFocus = false
+        resumeAfterFocusGain = false
+        val manager = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { manager.abandonAudioFocusRequest(it) }
         } else {
             @Suppress("DEPRECATION")
-            val legacy = Notification.Builder(this)
-            legacy
-        }
-
-        val openPlayer = PendingIntent.getActivity(
-            this,
-            100,
-            Intent(this, MainActivity::class.java)
-                .setAction(ACTION_OPEN_PLAYER)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        builder
-            .setSmallIcon(R.drawable.ic_stat_verve)
-            .setContentTitle(title)
-            .setContentText(artist)
-            .setContentIntent(openPlayer)
-            .setCategory(Notification.CATEGORY_TRANSPORT)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setShowWhen(false)
-            .setOnlyAlertOnce(true)
-            .setOngoing(playing)
-            .setColor(0xFF8B5CF6.toInt())
-            .setStyle(
-                Notification.MediaStyle()
-                    .setMediaSession(mediaSession.sessionToken)
-                    .setShowActionsInCompactView(1, 2, 3),
-            )
-            .addAction(action(REPEAT_ACTION, R.drawable.ic_media_repeat, "Repeat", 10))
-            .addAction(action(PREVIOUS_ACTION, R.drawable.ic_media_previous, "Previous", 11))
-            .addAction(
-                action(
-                    if (playing) PAUSE_ACTION else PLAY_ACTION,
-                    if (playing) R.drawable.ic_media_pause else R.drawable.ic_media_play,
-                    if (playing) "Pause" else "Play",
-                    12,
-                ),
-            )
-            .addAction(action(NEXT_ACTION, R.drawable.ic_media_next, "Next", 13))
-            .addAction(action(SHUFFLE_ACTION, R.drawable.ic_media_shuffle, "Shuffle", 14))
-
-        if (artwork != null) builder.setLargeIcon(artwork)
-
-        // Полоса прогресса: на старых версиях Android это единственный
-        // способ показать позицию прямо в уведомлении.
-        if (duration > 0) {
-            builder.setProgress(
-                duration.toInt().coerceAtLeast(1),
-                position.coerceIn(0, duration).toInt(),
-                false,
-            )
-        }
-
-        // Повтор и случайный порядок отражаются в подписи, потому что
-        // стандартных иконок состояния в MediaStyle нет.
-        if (repeatMode != "off" || shuffle) {
-            val parts = mutableListOf<String>()
-            if (repeatMode == "one") parts.add("Repeat one")
-            if (repeatMode == "all") parts.add("Repeat all")
-            if (shuffle) parts.add("Shuffle")
-            builder.setSubText(parts.joinToString(" · "))
-        }
-
-        try {
-            notificationManager?.notify(NOTIFICATION_ID, builder.build())
-        } catch (_: SecurityException) {
-            // Нет разрешения на уведомления — медиасессия всё равно жива.
+            legacyFocusListener?.let { manager.abandonAudioFocus(it) }
         }
     }
 
-    private fun action(
-        actionName: String,
-        icon: Int,
-        title: String,
-        requestCode: Int,
-    ): Notification.Action {
-        val intent = Intent(this, MediaActionReceiver::class.java).setAction(actionName)
-        val pending = PendingIntent.getBroadcast(
-            this,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return Notification.Action.Builder(icon, title, pending).build()
+    private fun handleAudioFocusChange(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                // После звонка продолжаем с того же места, если паузу
+                // поставил сам фокус, а не пользователь.
+                if (resumeAfterFocusGain) {
+                    resumeAfterFocusGain = false
+                    sendCommand("mediaPlay")
+                }
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                hasAudioFocus = false
+                if (MediaNotificationState.playing) {
+                    resumeAfterFocusGain = true
+                    sendCommand("mediaPause")
+                }
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                resumeAfterFocusGain = false
+                if (MediaNotificationState.playing) sendCommand("mediaPause")
+            }
+            // AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK: не мешаем уведомлениям,
+            // продолжаем играть — громкость приглушает система.
+        }
+    }
+
+    private fun createNotificationChannel() {
+        createPlaybackChannel(this)
+        notificationManager =
+            getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     }
 
     private fun clearMediaSession() {
+        PlaybackService.stop(this)
         notificationManager?.cancel(NOTIFICATION_ID)
         session?.setPlaybackState(
             PlaybackState.Builder()
@@ -477,12 +508,14 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         releaseEqualizer()
+        abandonAudioFocus()
         try {
             session?.release()
         } catch (_: Throwable) {
             // Сессия уже освобождена.
         }
         session = null
+        PlaybackService.stop(this)
         notificationManager?.cancel(NOTIFICATION_ID)
         if (commands != null) commands = null
         super.onDestroy()
@@ -504,13 +537,13 @@ class MediaActionReceiver : BroadcastReceiver() {
     }
 }
 
-private const val CHANNEL_ID = "verve_playback"
-private const val NOTIFICATION_ID = 7313
+internal const val CHANNEL_ID = "verve_playback"
+internal const val NOTIFICATION_ID = 7313
 
-private const val ACTION_OPEN_PLAYER = "com.example.verve.OPEN_PLAYER"
-private const val PLAY_ACTION = "com.example.verve.MEDIA_PLAY"
-private const val PAUSE_ACTION = "com.example.verve.MEDIA_PAUSE"
-private const val NEXT_ACTION = "com.example.verve.MEDIA_NEXT"
-private const val PREVIOUS_ACTION = "com.example.verve.MEDIA_PREVIOUS"
-private const val REPEAT_ACTION = "com.example.verve.MEDIA_REPEAT"
-private const val SHUFFLE_ACTION = "com.example.verve.MEDIA_SHUFFLE"
+internal const val ACTION_OPEN_PLAYER = "com.example.verve.OPEN_PLAYER"
+internal const val PLAY_ACTION = "com.example.verve.MEDIA_PLAY"
+internal const val PAUSE_ACTION = "com.example.verve.MEDIA_PAUSE"
+internal const val NEXT_ACTION = "com.example.verve.MEDIA_NEXT"
+internal const val PREVIOUS_ACTION = "com.example.verve.MEDIA_PREVIOUS"
+internal const val REPEAT_ACTION = "com.example.verve.MEDIA_REPEAT"
+internal const val SHUFFLE_ACTION = "com.example.verve.MEDIA_SHUFFLE"

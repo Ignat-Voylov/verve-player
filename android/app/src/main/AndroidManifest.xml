@@ -10,8 +10,13 @@
     <!-- Android 13+: без этого разрешения системная панель управления
          воспроизведением не показывается (сам звук продолжает играть). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Передняя служба держит процесс и панель живыми, пока экран
+         выключен. Частичный wake lock не даёт телефону усыпить звук. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <application
-        android:label="Verve player"
+        android:label="Verve"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round">
@@ -43,6 +48,14 @@
         <receiver
             android:name=".MediaActionReceiver"
             android:exported="false"/>
+        <!-- Служба воспроизведения: удерживает процесс, уведомление и
+             частичный wake lock, пока играет музыка. Останавливается вместе
+             с задачей, чтобы в недавних не висела мёртвая панель. -->
+        <service
+            android:name=".PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback"
+            android:stopWithTask="true"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

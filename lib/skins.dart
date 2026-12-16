@@ -156,6 +156,26 @@ class SkinManager extends ChangeNotifier {
 
   Future<void> openSkin(CustomSkin skin) => openInFileManager(skin.path);
 
+  // Удаляет папку скина с диска. Если удалили активный скин, приложение
+  // остаётся без пользовательской палитры: вызывающий код включит встроенную.
+  Future<bool> deleteSkin(CustomSkin skin) async {
+    if (!supported) return false;
+    final removed = await deleteSkinFolder(skin.path);
+    if (!removed) return false;
+    final wasActive = _active?.path == skin.path;
+    _skins = [
+      for (final item in _skins)
+        if (item.path != skin.path) item,
+    ];
+    if (wasActive) {
+      _active = null;
+      _images = const {};
+      _revision++;
+    }
+    notifyListeners();
+    return true;
+  }
+
   // Создаёт папку-шаблон: все встроенные картинки + skin.json + README.
   // Пользователю остаётся открыть её и заменить файлы своими.
   Future<CustomSkin?> createSkin(String name) async {
@@ -238,7 +258,9 @@ previous_mini.png / play_mini.png / pause_mini.png / next_mini.png
 empty_track.png / filled_track.png     975×50, полоса перемотки
 thumb.png                              21×50, бегунок (полоса в центре)
 
-Verve.gif                              логотип на заставке приложения
+Verve.gif                              логотип на заставке, если видео
+                                       недоступно (Windows/Linux). На
+                                       управление плеером не влияет.
 
 previous.png / next.png                8 кадров в ряд, высота 201
 to_playing.png / to_paused.png         13 кадров в ряд, высота 201

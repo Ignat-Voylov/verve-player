@@ -80,46 +80,6 @@ class Track {
     );
   }
 
-  // Встроенные примеры: остаются в библиотеке, даже когда папка пуста.
-  static const List<Track> builtIn = <Track>[
-    Track(
-      id: "asset:dreams.mp3",
-      title: "Dreams",
-      artist: "Beck",
-      origin: TrackOrigin.asset,
-      location: "dreams.mp3",
-      fileName: "dreams.mp3",
-      duration: Duration(minutes: 5, seconds: 14),
-    ),
-    Track(
-      id: "asset:colors.mp3",
-      title: "Colors",
-      artist: "Beck",
-      origin: TrackOrigin.asset,
-      location: "colors.mp3",
-      fileName: "colors.mp3",
-      duration: Duration(minutes: 4, seconds: 22),
-    ),
-    Track(
-      id: "asset:proklyatie_faraona.mp3",
-      title: "Проклятие фараона",
-      artist: "Chechil",
-      origin: TrackOrigin.asset,
-      location: "proklyatie_faraona.mp3",
-      fileName: "proklyatie_faraona.mp3",
-      duration: Duration(minutes: 1, seconds: 56),
-    ),
-    Track(
-      id: "asset:one_way_or_another.mp3",
-      title: "One Way or Another",
-      artist: "The Faim",
-      origin: TrackOrigin.asset,
-      location: "one_way_or_another.mp3",
-      fileName: "one_way_or_another.mp3",
-      duration: Duration(minutes: 2, seconds: 18),
-    ),
-  ];
-
   // Заглушка, когда в очереди нет ни одного трека. Не const: подпись
   // зависит от языка интерфейса.
   static Track get empty => Track(

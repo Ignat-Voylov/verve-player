@@ -1,9 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
 import 'l10n.dart';
 import 'music_library.dart';
 import 'playback_controller.dart';
+import 'track.dart';
 import 'widgets/empty_state.dart';
 import 'widgets/track_list.dart';
 
@@ -22,11 +25,37 @@ class SearchView extends StatefulWidget {
 
 class _SearchViewState extends State<SearchView> {
   final TextEditingController _query = TextEditingController();
+  final math.Random _random = math.Random();
+  // Подсказка выбирается один раз за вход на вкладку поиска: название или
+  // исполнитель случайного трека из библиотеки. Если треков нет, просим
+  // сначала добавить музыку.
+  String? _hint;
 
   @override
   void dispose() {
     _query.dispose();
     super.dispose();
+  }
+
+  String _hintFor(List<Track> tracks) {
+    if (tracks.isEmpty) {
+      return L10n.t(
+        "Добавьте треки, чтобы их можно было искать",
+        "Add tracks so you can search for them",
+      );
+    }
+    final picked = _hint ??= _pickHint(tracks);
+    return L10n.t("Например, «$picked»", "Try “$picked”");
+  }
+
+  String _pickHint(List<Track> tracks) {
+    final track = tracks[_random.nextInt(tracks.length)];
+    final options = <String>[
+      if (track.title.trim().isNotEmpty) track.title.trim(),
+      if (track.artist.trim().isNotEmpty) track.artist.trim(),
+    ];
+    if (options.isEmpty) return track.title;
+    return options[_random.nextInt(options.length)];
   }
 
   @override
@@ -36,6 +65,7 @@ class _SearchViewState extends State<SearchView> {
       builder: (context, _) {
         final query = _query.text;
         final results = widget.library.search(query);
+        final hint = _hintFor(widget.library.userTracks);
         return Padding(
           padding: const EdgeInsets.only(top: 16),
           child: Column(
@@ -65,10 +95,7 @@ class _SearchViewState extends State<SearchView> {
                 style: TextStyle(color: AppColors.ink, fontSize: 14),
                 cursorColor: AppColors.purpleLight,
                 decoration: InputDecoration(
-                  hintText: L10n.t(
-                    "Например, Beck или Dreams",
-                    "For example, Beck or Dreams",
-                  ),
+                  hintText: hint,
                   hintStyle: TextStyle(color: AppColors.inkDim, fontSize: 13),
                   prefixIcon: Icon(
                     Icons.search_rounded,

@@ -88,6 +88,11 @@ class _SettingsViewState extends State<SettingsView> {
   final Map<_Section, GlobalKey> _keys = {
     for (final section in _Section.values) section: GlobalKey(),
   };
+  // Ключи пунктов верхнего указателя: по ним горизонтальная лента сама
+  // подкручивается к активному разделу.
+  final Map<_Section, GlobalKey> _guideKeys = {
+    for (final section in _Section.values) section: GlobalKey(),
+  };
 
   _Section _active = _Section.music;
   // На телефоне горячие клавиши, свои скины и шаг перемотки не нужны:
@@ -144,7 +149,26 @@ class _SettingsViewState extends State<SettingsView> {
       if (offset == null) continue;
       if (offset <= current + 48) active = section;
     }
-    if (active != _active) setState(() => _active = active);
+    if (active == _active) return;
+    setState(() => _active = active);
+    _revealGuide(active);
+  }
+
+  // Держим активный пункт в видимой части горизонтальной ленты. Это нужно
+  // на телефоне: при прокрутке содержимого до «Таймера сна» фиолетовый
+  // указатель не должен оставаться за правым краем.
+  void _revealGuide(_Section section) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_guideScroll.hasClients) return;
+      final target = _guideKeys[section]?.currentContext;
+      if (target == null) return;
+      Scrollable.ensureVisible(
+        target,
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    });
   }
 
   Future<void> _jumpTo(_Section section) async {
@@ -154,6 +178,7 @@ class _SettingsViewState extends State<SettingsView> {
       _active = section;
       _jumping = true;
     });
+    _revealGuide(section);
     await Scrollable.ensureVisible(
       target,
       duration: const Duration(milliseconds: 320),
@@ -226,6 +251,7 @@ class _SettingsViewState extends State<SettingsView> {
                 right: vertical ? 0 : 8,
               ),
               child: _GuideItem(
+                key: _guideKeys[section],
                 section: section,
                 active: section == _active,
                 value: _valueOf(section),
@@ -321,20 +347,17 @@ class _SettingsViewState extends State<SettingsView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (final section in _sections)
-              _section(
-                section,
-                switch (section) {
-                  _Section.music => _music(),
-                  _Section.hotkeys => _hotkeys(),
-                  _Section.language => _language(),
-                  _Section.interface => _interface(),
-                  _Section.skins => _skins(),
-                  _Section.sleep => _sleep(),
-                  _Section.equalizer => _equalizer(),
-                  _Section.discord => _discord(),
-                  _Section.other => _other(),
-                },
-              ),
+              _section(section, switch (section) {
+                _Section.music => _music(),
+                _Section.hotkeys => _hotkeys(),
+                _Section.language => _language(),
+                _Section.interface => _interface(),
+                _Section.skins => _skins(),
+                _Section.sleep => _sleep(),
+                _Section.equalizer => _equalizer(),
+                _Section.discord => _discord(),
+                _Section.other => _other(),
+              }),
           ],
         ),
       ),
@@ -380,7 +403,10 @@ class _SettingsViewState extends State<SettingsView> {
                     Expanded(
                       child: Text(
                         library.scansDevice
-                            ? L10n.t("Музыка на телефоне", "Music on this phone")
+                            ? L10n.t(
+                                "Музыка на телефоне",
+                                "Music on this phone",
+                              )
                             : L10n.t("Папка с музыкой", "Music folder"),
                         style: TextStyle(
                           color: AppColors.ink,
@@ -500,9 +526,7 @@ class _SettingsViewState extends State<SettingsView> {
                       OutlinedButton.icon(
                         onPressed: library.busy ? null : _grantMusicAccess,
                         icon: const Icon(Icons.lock_open_rounded, size: 16),
-                        label: Text(
-                          L10n.t("Разрешить доступ", "Allow access"),
-                        ),
+                        label: Text(L10n.t("Разрешить доступ", "Allow access")),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: AppColors.ink,
                           side: BorderSide(color: AppColors.border),
@@ -624,6 +648,87 @@ class _SettingsViewState extends State<SettingsView> {
                 height: 1.4,
               ),
             ),
+          ),
+          const _Divider(),
+          _crossfadeRow(widget.settings),
+        ],
+      ),
+    );
+  }
+
+  // КРОССФЕЙД
+  // Сколько секунд до конца трека начинать плавный переход в следующий.
+  // 0 — привычная смена сразу после окончания.
+  Widget _crossfadeRow(AppSettings settings) {
+    final seconds = settings.crossfadeSeconds;
+    final label = seconds == 0
+        ? L10n.t("Выкл.", "Off")
+        : L10n.t("$seconds с", "$seconds s");
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      L10n.t("Кроссфейд", "Crossfade"),
+                      style: TextStyle(
+                        color: AppColors.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      L10n.t(
+                        "Плавно смешивает конец текущего трека с началом "
+                            "следующего. 0 — обычная смена без наложения.",
+                        "Smoothly blends the end of the current track into the "
+                            "next one. 0 means a regular switch with no overlap.",
+                      ),
+                      style: TextStyle(
+                        color: AppColors.inkDim,
+                        fontSize: 12,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              _ValuePill(label),
+            ],
+          ),
+          Slider(
+            value: seconds.toDouble(),
+            min: AppSettings.crossfadeMin.toDouble(),
+            max: AppSettings.crossfadeMax.toDouble(),
+            divisions: AppSettings.crossfadeMax - AppSettings.crossfadeMin,
+            activeColor: AppColors.purple,
+            inactiveColor: AppColors.border,
+            label: label,
+            onChanged: (value) => settings.setCrossfadeSeconds(value.round()),
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                L10n.t("Выкл.", "Off"),
+                style: TextStyle(color: AppColors.inkDim, fontSize: 10.5),
+              ),
+              Text(
+                L10n.t(
+                  "${AppSettings.crossfadeMax} с",
+                  "${AppSettings.crossfadeMax} s",
+                ),
+                style: TextStyle(color: AppColors.inkDim, fontSize: 10.5),
+              ),
+            ],
           ),
         ],
       ),
@@ -964,7 +1069,7 @@ class _SettingsViewState extends State<SettingsView> {
   Widget _skins() {
     final settings = widget.settings;
     final current = settings.skin;
-    final customActive = settings.customSkin != null;
+    final customActive = settings.customSkin != null || settings.customColors;
     final manager = SkinManager.instance;
     final customs = manager.skins;
     return _Card(
@@ -1011,6 +1116,8 @@ class _SettingsViewState extends State<SettingsView> {
               },
             ),
           ),
+          const _Divider(),
+          _customColorsSection(settings),
           if (!isMobilePlatform) ...[
             const _Divider(),
             // СВОИ СКИНЫ
@@ -1019,143 +1126,144 @@ class _SettingsViewState extends State<SettingsView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        L10n.t("Свои скины", "Custom skins"),
-                        style: TextStyle(
-                          color: AppColors.ink,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (manager.supported && customs.isNotEmpty)
-                      Text(
-                        "${customs.length}",
-                        style: TextStyle(
-                          color: AppColors.inkDim,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  manager.supported
-                      ? L10n.t(
-                          "Папка с картинками и skin.json. Меняйте файлы "
-                              "в любом редакторе, недостающие берутся "
-                              "из встроенного набора.",
-                          "A folder with images and skin.json. Edit the files "
-                              "in any editor; missing ones fall back to the "
-                              "built-in set.",
-                        )
-                      : L10n.t(
-                          "Свои скины доступны в настольной версии: там "
-                              "появляется папка с файлами.",
-                          "Custom skins are available in the desktop app: "
-                              "it creates an editable folder.",
-                        ),
-                  style: TextStyle(
-                    color: AppColors.inkDim,
-                    fontSize: 12,
-                    height: 1.35,
-                  ),
-                ),
-                if (manager.supported && manager.rootPath != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Tooltip(
-                      message: manager.rootPath!,
-                      waitDuration: const Duration(milliseconds: 500),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.folder_outlined,
-                            size: 13,
-                            color: AppColors.purpleLight,
-                          ),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Text(
-                              manager.rootPath!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: AppColors.purpleLight,
-                                fontSize: 10.5,
-                                height: 1.3,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                if (manager.supported) ...[
-                  if (customs.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: Text(
-                        L10n.t(
-                          "Пока пусто. Нажмите «Создать скин» — откроется "
-                              "папка с готовым набором файлов.",
-                          "Nothing here yet. Press “New skin” to open a "
-                              "folder with a ready-made file set.",
-                        ),
-                        style: TextStyle(
-                          color: AppColors.inkDim,
-                          fontSize: 11.5,
-                          height: 1.35,
-                        ),
-                      ),
-                    )
-                  else
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Column(
-                        children: [
-                          for (var i = 0; i < customs.length; i++) ...[
-                            if (i > 0) const SizedBox(height: 8),
-                            _CustomSkinTile(
-                              skin: customs[i],
-                              selected:
-                                  settings.customSkin == customs[i].folder,
-                              onTap: () => settings.setCustomSkin(customs[i]),
-                              onOpen: () => manager.openSkin(customs[i]),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                  Row(
                     children: [
-                      _SkinAction(
-                        icon: Icons.folder_open_rounded,
-                        label: L10n.t("Открыть папку", "Open folder"),
-                        onTap: manager.openRoot,
+                      Expanded(
+                        child: Text(
+                          L10n.t("Свои скины", "Custom skins"),
+                          style: TextStyle(
+                            color: AppColors.ink,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
-                      _SkinAction(
-                        icon: Icons.add_rounded,
-                        label: L10n.t("Создать скин", "New skin"),
-                        onTap: _createSkin,
-                      ),
-                      _SkinAction(
-                        icon: Icons.refresh_rounded,
-                        label: L10n.t("Обновить", "Refresh"),
-                        onTap: settings.reloadSkins,
-                      ),
+                      if (manager.supported && customs.isNotEmpty)
+                        Text(
+                          "${customs.length}",
+                          style: TextStyle(
+                            color: AppColors.inkDim,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                     ],
                   ),
+                  const SizedBox(height: 4),
+                  Text(
+                    manager.supported
+                        ? L10n.t(
+                            "Папка с картинками и skin.json. Меняйте файлы "
+                                "в любом редакторе, недостающие берутся "
+                                "из встроенного набора.",
+                            "A folder with images and skin.json. Edit the files "
+                                "in any editor; missing ones fall back to the "
+                                "built-in set.",
+                          )
+                        : L10n.t(
+                            "Свои скины доступны в настольной версии: там "
+                                "появляется папка с файлами.",
+                            "Custom skins are available in the desktop app: "
+                                "it creates an editable folder.",
+                          ),
+                    style: TextStyle(
+                      color: AppColors.inkDim,
+                      fontSize: 12,
+                      height: 1.35,
+                    ),
+                  ),
+                  if (manager.supported && manager.rootPath != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Tooltip(
+                        message: manager.rootPath!,
+                        waitDuration: const Duration(milliseconds: 500),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.folder_outlined,
+                              size: 13,
+                              color: AppColors.purpleLight,
+                            ),
+                            const SizedBox(width: 5),
+                            Expanded(
+                              child: Text(
+                                manager.rootPath!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: AppColors.purpleLight,
+                                  fontSize: 10.5,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (manager.supported) ...[
+                    if (customs.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(
+                          L10n.t(
+                            "Пока пусто. Нажмите «Создать скин» — откроется "
+                                "папка с готовым набором файлов.",
+                            "Nothing here yet. Press “New skin” to open a "
+                                "folder with a ready-made file set.",
+                          ),
+                          style: TextStyle(
+                            color: AppColors.inkDim,
+                            fontSize: 11.5,
+                            height: 1.35,
+                          ),
+                        ),
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Column(
+                          children: [
+                            for (var i = 0; i < customs.length; i++) ...[
+                              if (i > 0) const SizedBox(height: 8),
+                              _CustomSkinTile(
+                                skin: customs[i],
+                                selected:
+                                    settings.customSkin == customs[i].folder,
+                                onTap: () => settings.setCustomSkin(customs[i]),
+                                onOpen: () => manager.openSkin(customs[i]),
+                                onDelete: () => _deleteCustomSkin(customs[i]),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _SkinAction(
+                          icon: Icons.folder_open_rounded,
+                          label: L10n.t("Открыть папку", "Open folder"),
+                          onTap: manager.openRoot,
+                        ),
+                        _SkinAction(
+                          icon: Icons.add_rounded,
+                          label: L10n.t("Создать скин", "New skin"),
+                          onTap: _createSkin,
+                        ),
+                        _SkinAction(
+                          icon: Icons.refresh_rounded,
+                          label: L10n.t("Обновить", "Refresh"),
+                          onTap: settings.reloadSkins,
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
-              ],
-            ),
+              ),
             ),
           ],
           const _Divider(),
@@ -1177,6 +1285,183 @@ class _SettingsViewState extends State<SettingsView> {
           ),
         ],
       ),
+    );
+  }
+
+  // СВОИ ЦВЕТА
+  // Основной цвет — акцент (кнопки, полосы, выделение), второстепенный —
+  // фон. Остальные оттенки выводятся автоматически, поэтому тема остаётся
+  // читаемой и на светлом, и на тёмном фоне.
+  Widget _customColorsSection(AppSettings settings) {
+    final primary = _ColorChoice(
+      label: L10n.t("Основной цвет", "Primary color"),
+      color: settings.customPrimary,
+      onTap: () async {
+        final picked = await _pickColor(
+          title: L10n.t("Основной цвет", "Primary color"),
+          initial: settings.customPrimary,
+        );
+        if (picked != null) settings.setCustomPrimary(picked);
+      },
+    );
+    final secondary = _ColorChoice(
+      label: L10n.t("Второстепенный цвет", "Secondary color"),
+      color: settings.customSecondary,
+      onTap: () async {
+        final picked = await _pickColor(
+          title: L10n.t("Второстепенный цвет", "Secondary color"),
+          initial: settings.customSecondary,
+        );
+        if (picked != null) settings.setCustomSecondary(picked);
+      },
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          L10n.t("Свои цвета", "Custom colors"),
+                          style: TextStyle(
+                            color: AppColors.ink,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          L10n.t(
+                            "Выберите основной (акцент) и второстепенный (фон) "
+                                "цвет — остальные оттенки подстроятся сами.",
+                            "Pick a primary (accent) and secondary (background) "
+                                "color — the other shades follow automatically.",
+                          ),
+                          style: TextStyle(
+                            color: AppColors.inkDim,
+                            fontSize: 12,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Switch(
+                    value: settings.customColors,
+                    onChanged: settings.setCustomColors,
+                    activeThumbColor: AppColors.purple,
+                    activeTrackColor: AppColors.purple.withValues(alpha: 0.45),
+                    inactiveThumbColor: AppColors.inkDim,
+                    inactiveTrackColor: AppColors.border,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  if (constraints.maxWidth < 360) {
+                    return Column(
+                      children: [primary, const SizedBox(height: 8), secondary],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: primary),
+                      const SizedBox(width: 8),
+                      Expanded(child: secondary),
+                    ],
+                  );
+                },
+              ),
+              if (!settings.customColors)
+                Padding(
+                  padding: const EdgeInsets.only(top: 7),
+                  child: Text(
+                    L10n.t(
+                      "Нажмите на любой цвет, чтобы включить свои цвета.",
+                      "Tap any color to turn custom colors on.",
+                    ),
+                    style: TextStyle(
+                      color: AppColors.inkDim,
+                      fontSize: 11,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const _Divider(),
+        // Дополнительный переключатель: свечение обложки позади меню и
+        // плеера. Его цвет теперь берётся из основного цвета, а не из
+        // жёстко зашитого фиолетового.
+        _Row(
+          title: L10n.t("Градиент на фоне", "Gradient background"),
+          subtitle: L10n.t(
+            "Мягкое свечение обложки позади меню и плеера в цветах "
+                "основного цвета. Выключите для ровного фона.",
+            "A soft cover glow behind the menu and player in the primary "
+                "color. Turn off for a flat background.",
+          ),
+          trailing: Switch(
+            value: settings.backgroundGradient,
+            onChanged: settings.setBackgroundGradient,
+            activeThumbColor: AppColors.purple,
+            activeTrackColor: AppColors.purple.withValues(alpha: 0.45),
+            inactiveThumbColor: AppColors.inkDim,
+            inactiveTrackColor: AppColors.border,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<Color?> _pickColor({required String title, required Color initial}) {
+    return showDialog<Color>(
+      context: context,
+      builder: (_) => _ColorPickerDialog(title: title, initial: initial),
+    );
+  }
+
+  Future<void> _deleteCustomSkin(CustomSkin skin) async {
+    final wasActive = widget.settings.customSkin == skin.folder;
+    final sure = await confirmDialog(
+      context,
+      title: L10n.t("Удалить скин?", "Delete this skin?"),
+      message: L10n.t(
+        "Папка «${skin.name}» и все её файлы будут удалены с диска. "
+            "Это действие нельзя отменить.",
+        "The folder “${skin.name}” and all its files will be deleted from "
+            "disk. This cannot be undone.",
+      ),
+      confirm: L10n.t("Удалить", "Delete"),
+      cancel: L10n.t("Отмена", "Cancel"),
+      danger: true,
+    );
+    if (!sure || !mounted) return;
+    final removed = await widget.settings.deleteCustomSkin(skin);
+    if (!mounted) return;
+    _toast(
+      removed
+          ? wasActive
+                ? L10n.t(
+                    "Скин удалён. Включена встроенная тема.",
+                    "Skin deleted. The built-in theme is on.",
+                  )
+                : L10n.t("Скин удалён", "Skin deleted")
+          : L10n.t(
+              "Не удалось удалить папку скина",
+              "Could not delete the skin folder",
+            ),
     );
   }
 
@@ -1271,6 +1556,8 @@ class _SettingsViewState extends State<SettingsView> {
     final settings = widget.settings;
     final scale = settings.uiScale;
     final percent = (scale * 100).round();
+    final standard = (settings.defaultUiScale * 100).round();
+    final phone = isMobilePlatform && MediaQuery.sizeOf(context).width < 700;
     final canZoomOut = scale > AppSettings.scaleMin + 0.001;
     final canZoomIn = scale < AppSettings.scaleMax - 0.001;
     return _Card(
@@ -1352,7 +1639,7 @@ class _SettingsViewState extends State<SettingsView> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        "75 %",
+                        "${(AppSettings.scaleMin * 100).round()} %",
                         style: TextStyle(color: AppColors.inkDim, fontSize: 10),
                       ),
                       Text(
@@ -1360,6 +1647,25 @@ class _SettingsViewState extends State<SettingsView> {
                         style: TextStyle(color: AppColors.inkDim, fontSize: 10),
                       ),
                     ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  phone
+                      ? L10n.t(
+                          "На телефонах удобнее 50–80 %. Ползунок можно "
+                              "сдвинуть вверх, если экран крупный.",
+                          "On phones 50–80 % is the comfortable range. "
+                              "Raise it if your screen is large.",
+                        )
+                      : L10n.t(
+                          "На больших экранах рекомендуем 100 % и выше.",
+                          "On larger screens 100 % and above are recommended.",
+                        ),
+                  style: TextStyle(
+                    color: AppColors.purpleLight,
+                    fontSize: 11.5,
+                    height: 1.4,
                   ),
                 ),
               ],
@@ -1372,12 +1678,15 @@ class _SettingsViewState extends State<SettingsView> {
               children: [
                 Expanded(
                   child: Text(
-                    L10n.t("Обычный масштаб — 100 %", "Normal scale — 100 %"),
+                    L10n.t(
+                      "Стандарт для этого экрана — $standard %",
+                      "Default for this screen — $standard %",
+                    ),
                     style: TextStyle(color: AppColors.inkDim, fontSize: 12),
                   ),
                 ),
                 TextButton(
-                  onPressed: percent == 100 ? null : settings.resetUiScale,
+                  onPressed: percent == standard ? null : settings.resetUiScale,
                   style: TextButton.styleFrom(
                     foregroundColor: AppColors.purpleLight,
                     disabledForegroundColor: AppColors.inkDim.withValues(
@@ -1513,17 +1822,18 @@ class _SettingsViewState extends State<SettingsView> {
           Padding(
             padding: EdgeInsets.fromLTRB(16, 12, 16, 13),
             child: Text(
-              isAndroidPlatform
+              isAndroidPlatform || isWindowsPlatform
                   ? L10n.t(
                       "Полосы применяются к звуку сразу, во время "
                           "воспроизведения.",
                       "Bands apply to the sound right away, during playback.",
                     )
                   : L10n.t(
-                      "Обработка звука включена в Android-версии: на компьютере "
-                          "полосы пока только сохраняются.",
-                      "Audio processing is available in the Android build: on "
-                          "desktop the bands are only stored for now.",
+                      "Обработка звука включена в Android- и Windows-версиях: "
+                          "на этой платформе полосы пока только сохраняются.",
+                      "Audio processing is available in the Android and Windows "
+                          "builds: on this platform the bands are only stored "
+                          "for now.",
                     ),
               style: TextStyle(
                 color: AppColors.inkDim,
@@ -1932,6 +2242,7 @@ class _SectionHeader extends StatelessWidget {
 // узкий — компактная пилюля в горизонтальной ленте.
 class _GuideItem extends StatefulWidget {
   const _GuideItem({
+    super.key,
     required this.section,
     required this.active,
     required this.value,
@@ -2626,12 +2937,14 @@ class _CustomSkinTile extends StatefulWidget {
     required this.selected,
     required this.onTap,
     required this.onOpen,
+    required this.onDelete,
   });
 
   final CustomSkin skin;
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback onOpen;
+  final VoidCallback onDelete;
 
   @override
   State<_CustomSkinTile> createState() => _CustomSkinTileState();
@@ -2740,6 +3053,16 @@ class _CustomSkinTileState extends State<_CustomSkinTile> {
                   Icons.folder_open_rounded,
                   size: 17,
                   color: _hover ? AppColors.purpleLight : AppColors.inkDim,
+                ),
+              ),
+              IconButton(
+                onPressed: widget.onDelete,
+                tooltip: L10n.t("Удалить скин", "Delete skin"),
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  size: 17,
+                  color: _hover ? AppColors.danger : AppColors.inkDim,
                 ),
               ),
             ],
@@ -3072,4 +3395,477 @@ class _StepButton extends StatelessWidget {
       ),
     );
   }
+}
+
+// ОКНО ВЫБОРА ЦВЕТА
+// Кроме ползунков R/G/B здесь есть поле для кода #RRGGBB и палитра готовых
+// оттенков: на телефоне нужный цвет удобнее сразу ткнуть пальцем, а на
+// компьютере — ввести точный код с клавиатуры.
+class _ColorPickerDialog extends StatefulWidget {
+  const _ColorPickerDialog({required this.title, required this.initial});
+
+  final String title;
+  final Color initial;
+
+  @override
+  State<_ColorPickerDialog> createState() => _ColorPickerDialogState();
+}
+
+class _ColorPickerDialogState extends State<_ColorPickerDialog> {
+  late int _red;
+  late int _green;
+  late int _blue;
+  late final TextEditingController _hex;
+  late final List<Color> _swatches = _buildSwatches();
+
+  @override
+  void initState() {
+    super.initState();
+    final argb = widget.initial.toARGB32();
+    _red = (argb >> 16) & 0xFF;
+    _green = (argb >> 8) & 0xFF;
+    _blue = argb & 0xFF;
+    _hex = TextEditingController(text: _hexDigits);
+  }
+
+  @override
+  void dispose() {
+    _hex.dispose();
+    super.dispose();
+  }
+
+  Color get _color => Color.fromARGB(255, _red, _green, _blue);
+
+  String get _hexDigits => (_color.toARGB32() & 0xFFFFFF)
+      .toRadixString(16)
+      .padLeft(6, "0")
+      .toUpperCase();
+
+  // Обновляем цвет и подпись кода, не трогая поле, пока пользователь
+  // набирает его сам: иначе курсор прыгал бы в конец после каждой цифры.
+  void _syncHex({bool force = false}) {
+    final text = _hexDigits;
+    if (!force && _hex.text.toUpperCase() == text) return;
+    _hex.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  void _setColor(Color color) {
+    final argb = color.toARGB32();
+    setState(() {
+      _red = (argb >> 16) & 0xFF;
+      _green = (argb >> 8) & 0xFF;
+      _blue = argb & 0xFF;
+    });
+    _syncHex();
+  }
+
+  void _setChannel({int? red, int? green, int? blue}) {
+    setState(() {
+      _red = red ?? _red;
+      _green = green ?? _green;
+      _blue = blue ?? _blue;
+    });
+    _syncHex();
+  }
+
+  void _onHexChanged(String value) {
+    final parsed = _parseHex(value);
+    if (parsed == null) return;
+    final argb = parsed.toARGB32();
+    setState(() {
+      _red = (argb >> 16) & 0xFF;
+      _green = (argb >> 8) & 0xFF;
+      _blue = argb & 0xFF;
+    });
+  }
+
+  // Enter или уход из поля: приводим запись к виду из шести цифр. Если код
+  // так и не стал корректным, возвращаем последний выбранный цвет.
+  void _normalizeHex() {
+    _syncHex(force: true);
+  }
+
+  void _selectSwatch(Color color) => _setColor(color);
+
+  static List<Color> _buildSwatches() {
+    final colors = <Color>[];
+    // Первый ряд — от чёрного к белому: нейтральные цвета нужны чаще всего.
+    for (var i = 0; i < 9; i++) {
+      final value = (i * 255 / 8).round();
+      colors.add(Color.fromARGB(255, value, value, value));
+    }
+    // Остальные ряды — девять оттенков по кругу в разной насыщенности:
+    // от ярких и глубоких до пастельных и тёмных.
+    const shades = <List<double>>[
+      [0.9, 1.0],
+      [1.0, 0.62],
+      [0.5, 1.0],
+      [0.24, 1.0],
+      [1.0, 0.38],
+    ];
+    for (final shade in shades) {
+      for (var i = 0; i < 9; i++) {
+        colors.add(
+          HSVColor.fromAHSV(1, i * 40.0, shade[0], shade[1]).toColor(),
+        );
+      }
+    }
+    return colors;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
+      title: Row(
+        children: [
+          Icon(Icons.palette_outlined, size: 20, color: AppColors.purple),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              widget.title,
+              style: TextStyle(color: AppColors.ink, fontSize: 17),
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 330,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 58,
+                    height: 58,
+                    decoration: BoxDecoration(
+                      color: _color,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          "#$_hexDigits",
+                          style: TextStyle(
+                            color: AppColors.ink,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          _rgbLabel(_color),
+                          style: TextStyle(
+                            color: AppColors.inkDim,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text(
+                L10n.t("Палитра", "Palette"),
+                style: TextStyle(
+                  color: AppColors.inkDim,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.4,
+                ),
+              ),
+              const SizedBox(height: 7),
+              _palette(),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _hex,
+                onChanged: _onHexChanged,
+                onSubmitted: (_) => _normalizeHex(),
+                onTapOutside: (_) {
+                  _normalizeHex();
+                  FocusScope.of(context).unfocus();
+                },
+                textCapitalization: TextCapitalization.characters,
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r"[0-9a-fA-F]")),
+                  LengthLimitingTextInputFormatter(6),
+                ],
+                style: TextStyle(
+                  color: AppColors.ink,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.2,
+                ),
+                decoration: InputDecoration(
+                  isDense: true,
+                  labelText: L10n.t("Код цвета", "Color code"),
+                  labelStyle: TextStyle(color: AppColors.inkDim, fontSize: 12),
+                  prefixText: "#",
+                  hintText: "7A4DFF",
+                  hintStyle: TextStyle(
+                    color: AppColors.inkDim.withValues(alpha: 0.55),
+                    fontSize: 13,
+                  ),
+                  filled: true,
+                  fillColor: AppColors.background.withValues(alpha: 0.6),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 12,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: AppColors.border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: AppColors.border),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: AppColors.purple),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 4),
+              _slider("R", _red, (value) => _setChannel(red: value)),
+              _slider("G", _green, (value) => _setChannel(green: value)),
+              _slider("B", _blue, (value) => _setChannel(blue: value)),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          style: TextButton.styleFrom(foregroundColor: AppColors.inkDim),
+          child: Text(L10n.t("Отмена", "Cancel")),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_color),
+          style: FilledButton.styleFrom(
+            backgroundColor: AppColors.purple,
+            foregroundColor: Colors.white,
+          ),
+          child: Text(L10n.t("Готово", "Done")),
+        ),
+      ],
+    );
+  }
+
+  Widget _palette() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const columns = 9;
+        const gap = 6.0;
+        final raw = (constraints.maxWidth - gap * (columns - 1)) / columns;
+        final size = raw.clamp(18.0, 32.0);
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [for (final color in _swatches) _swatch(color, size)],
+        );
+      },
+    );
+  }
+
+  Widget _swatch(Color color, double size) {
+    final selected = color.toARGB32() == _color.toARGB32();
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _selectSwatch(color),
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: selected
+                ? AppColors.purpleLight
+                : Colors.white.withValues(alpha: 0.16),
+            width: selected ? 2.5 : 1,
+          ),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: AppColors.purple.withValues(alpha: 0.55),
+                    blurRadius: 7,
+                  ),
+                ]
+              : null,
+        ),
+      ),
+    );
+  }
+
+  Widget _slider(String label, int value, ValueChanged<int> onChanged) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 16,
+          child: Text(
+            label,
+            style: TextStyle(
+              color: AppColors.ink,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.toDouble(),
+            min: 0,
+            max: 255,
+            divisions: 255,
+            activeColor: AppColors.purple,
+            inactiveColor: AppColors.border,
+            label: "$value",
+            onChanged: (next) => onChanged(next.round()),
+          ),
+        ),
+        SizedBox(
+          width: 32,
+          child: Text(
+            "$value",
+            textAlign: TextAlign.right,
+            style: TextStyle(color: AppColors.inkDim, fontSize: 11.5),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// Разбираем код цвета в форматах RRGGBB, #RRGGBB и коротком RGB.
+Color? _parseHex(String raw) {
+  var text = raw.trim().replaceAll("#", "");
+  if (text.length == 3) {
+    text = text.split("").map((char) => "$char$char").join();
+  }
+  if (text.length != 6) return null;
+  final value = int.tryParse(text, radix: 16);
+  if (value == null) return null;
+  return Color.fromARGB(
+    255,
+    (value >> 16) & 0xFF,
+    (value >> 8) & 0xFF,
+    value & 0xFF,
+  );
+}
+
+// Выбор одного цвета: образец, название и RGB-подпись. Клик открывает
+// палитру, поле кода и ползунки R/G/B.
+class _ColorChoice extends StatefulWidget {
+  const _ColorChoice({
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  State<_ColorChoice> createState() => _ColorChoiceState();
+}
+
+class _ColorChoiceState extends State<_ColorChoice> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.all(9),
+          decoration: BoxDecoration(
+            color: AppColors.background.withValues(alpha: _hover ? 0.55 : 0.4),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: _hover
+                  ? AppColors.purple.withValues(alpha: 0.7)
+                  : AppColors.border.withValues(alpha: 0.7),
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: widget.color,
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(color: AppColors.border),
+                ),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.ink,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      "${_hexColor(widget.color)} · ${_rgbLabel(widget.color)}",
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: AppColors.inkDim, fontSize: 10),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                Icons.tune_rounded,
+                size: 16,
+                color: _hover ? AppColors.purpleLight : AppColors.inkDim,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String _hexColor(Color color) {
+  final rgb = color.toARGB32() & 0xFFFFFF;
+  return "#${rgb.toRadixString(16).padLeft(6, "0").toUpperCase()}";
+}
+
+String _rgbLabel(Color color) {
+  final argb = color.toARGB32();
+  return "R ${(argb >> 16) & 0xFF} G ${(argb >> 8) & 0xFF} B ${argb & 0xFF}";
 }

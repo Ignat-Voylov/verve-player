@@ -1,11 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' as ui;
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'android_bridge.dart';
+import 'app_theme.dart';
+import 'audio_engine.dart';
 import 'cover_art.dart';
 import 'l10n.dart';
 import 'library/cover_store.dart';
@@ -27,29 +29,41 @@ import 'widgets/sprite_sheet.dart';
 enum PlaybackStatus { ready, playing, paused, error }
 
 class PlaybackController extends ChangeNotifier {
-  PlaybackController({MusicLibrary? library})
+  PlaybackController({MusicLibrary? library, int Function()? crossfadeSeconds})
     : _library = library,
-      _queue = List<Track>.of(library?.tracks ?? Track.builtIn) {
+      _crossfadeSeconds = crossfadeSeconds ?? (() => 0),
+      _queue = List<Track>.of(library?.tracks ?? const <Track>[]) {
     _library?.addListener(_onLibraryChanged);
-    _durationSub = _player.onDurationChanged.listen((duration) {
-      if (_disposed) return;
-      _duration = duration;
-      notifyListeners();
-    });
-    _positionSub = _player.onPositionChanged.listen((position) {
-      // Пока бегунок под пальцем (или аудио догоняет перемотку), позицию
-      // ведём по цели, иначе подпись времени дёргается назад.
-      if (_disposed || _scrubbing || _seekPendingFor(position)) return;
-      _position = position;
-      notifyListeners();
-    });
-    _completeSub = _player.onPlayerComplete.listen((_) {
-      if (_disposed) return;
-      // Бегунок под пальцем: трек «закончился» из-за перемотки в конец —
-      // ждём, пока его отпустят, иначе перескочим сразу два трека.
-      if (_scrubbing) return;
-      playNext(automatic: true);
-    });
+    // Два плеера: активный играет текущий трек, второй ждёт для кроссфейда.
+    // Подписки одинаковые, но события второго игнорируются, пока он не
+    // станет активным.
+    for (final player in _players) {
+      _durationSubs.add(
+        player.onDurationChanged.listen((duration) {
+          if (_disposed || player != _player) return;
+          _duration = duration;
+          notifyListeners();
+        }),
+      );
+      _positionSubs.add(
+        player.onPositionChanged.listen((position) {
+          // Пока бегунок под пальцем (или аудио догоняет перемотку), позицию
+          // ведём по цели, иначе подпись времени дёргается назад.
+          if (_disposed || player != _player) return;
+          if (_scrubbing || _seekPendingFor(position)) return;
+          _position = position;
+          notifyListeners();
+        }),
+      );
+      _completeSubs.add(
+        player.onPlayerComplete.listen((_) {
+          if (_disposed || player != _player) return;
+          // Бегунок под пальцем или идёт кроссфейд: переход сделает он.
+          if (_scrubbing || _crossfading) return;
+          playNext(automatic: true);
+        }),
+      );
+    }
     // Опрошиваем сам плеер: внешние кнопки (AirPods, медиа-клавиши) меняют
     // состояние HTML-аудио в обход audioplayers, поэтому о нём нужно узнавать самим.
     _syncTimer = Timer.periodic(
@@ -89,7 +103,19 @@ class PlaybackController extends ChangeNotifier {
     SkinManager.instance.addListener(_onSkinChanged);
   }
 
-  final AudioPlayer _player = AudioPlayer();
+  final List<AudioEngine> _players = [createAudioEngine(), createAudioEngine()];
+
+  AudioEngine get _player => _players[_active];
+  AudioEngine get _idle => _players[1 - _active];
+
+  int _active = 0;
+
+  // Откуда брать длительность кроссфейда (настройка пользователя).
+  final int Function() _crossfadeSeconds;
+
+  Timer? _crossfadeTimer;
+  bool _crossfading = false;
+  int? _crossfadeTarget;
 
   // Библиотека, за которой следит плеер: если трек удалили или добавили,
   // очередь обновляется сама.
@@ -97,6 +123,17 @@ class PlaybackController extends ChangeNotifier {
   List<Track> _queue;
   // Очередь совпадает с библиотекой (а не с плейлистом или поиском).
   bool _queueIsLibrary = true;
+
+  // ИСТОРИЯ ПРОСЛУШИВАНИЯ
+  // Треки, которые уже играли до текущего. Нужна окну очереди: показать
+  // «Ранее», а не только текущий трек и то, что будет дальше. Живёт в
+  // пределах сеанса; на диск не пишется, чтобы после запуска не выдавать
+  // старые треки за только что прослушанные.
+  static const int _historyLimit = 30;
+  final List<Track> _history = [];
+  // Последний трек, который реально запускался: по нему понимаем, что
+  // пора записать предыдущий в историю.
+  Track? _startedTrack;
 
   int _index = 0;
   bool _playing = false;
@@ -106,13 +143,16 @@ class PlaybackController extends ChangeNotifier {
   double _volume = 1.0;
   // Случайный порядок и повтор по умолчанию выключены, как и просили.
   bool _shuffle = false;
+  // Мешок и история для случайного порядка: «назад» идёт по реально
+  // сыгранным трекам, новый круг начинается только после полного.
+  final ShuffleHistory _shuffleHistory = ShuffleHistory();
   PlaybackRepeat _repeat = PlaybackRepeat.off;
   Duration _duration = Duration.zero;
   Duration _position = Duration.zero;
 
-  late final StreamSubscription<Duration> _durationSub;
-  late final StreamSubscription<Duration> _positionSub;
-  late final StreamSubscription<void> _completeSub;
+  final List<StreamSubscription<Duration>> _durationSubs = [];
+  final List<StreamSubscription<Duration>> _positionSubs = [];
+  final List<StreamSubscription<void>> _completeSubs = [];
   Timer? _syncTimer;
 
   Duration? _lastPolledPosition;
@@ -141,6 +181,7 @@ class PlaybackController extends ChangeNotifier {
   // позиция, очередь и режимы не пропадали, пишем их в SharedPreferences.
   static const String _keyHasState = 'playback.hasState';
   static const String _keyQueue = 'playback.queue';
+  static const String _keyQueueJson = 'playback.queueJson';
   static const String _keyQueueIsLibrary = 'playback.queueIsLibrary';
   static const String _keyIndex = 'playback.index';
   static const String _keyPosition = 'playback.positionMs';
@@ -149,6 +190,15 @@ class PlaybackController extends ChangeNotifier {
   static const String _keyRepeat = 'playback.repeat';
 
   bool _hasPlaybackState = false;
+  // Пока восстановление не закончилось, сохранять нельзя: первое чтение
+  // библиотеки и загрузка картинок шлют notifyListeners раньше restore(),
+  // и таймер успевал записать пустую очередь поверх последнего трека.
+  bool _canPersist = false;
+  bool _restoring = false;
+  // Позиция, которую нужно применить после неудачной загрузки источника
+  // (например, разрешение на музыку ещё не выдано). Так пользователь не
+  // теряет место, даже если нажал play до повторного restore().
+  Duration _pendingResume = Duration.zero;
   Timer? _persistTimer;
   Timer? _mediaSyncTimer;
   // Обложка для уведомления: те же байты, что читает фон плеера.
@@ -170,6 +220,49 @@ class PlaybackController extends ChangeNotifier {
   int get trackIndex => _index;
   List<Track> get queue => List.unmodifiable(_queue);
   bool get hasTrack => _queue.isNotEmpty;
+
+  // Порядок, в котором пойдут треки после текущего. Учитывает повтор и
+  // случайный режим, поэтому очередь совпадает с реальным переходом.
+  List<int> get _upcomingIndices {
+    if (_queue.isEmpty) return const [];
+    final indices = <int>[];
+    if (_repeat == PlaybackRepeat.one) {
+      indices.add(_index);
+    } else if (_shuffle) {
+      indices.addAll(
+        _shuffleHistory.upcoming(_index, _queue.length, limit: _queue.length),
+      );
+    } else {
+      for (var i = _index + 1; i < _queue.length; i++) {
+        indices.add(i);
+      }
+      if (_repeat == PlaybackRepeat.all) {
+        // Текущий трек уже показан отдельной строкой «Сейчас». Второй раз
+        // в конце списка он не нужен — иначе его можно было бы «удалить»
+        // из очереди, хотя он играет прямо сейчас.
+        for (var i = 0; i < _index; i++) {
+          indices.add(i);
+        }
+      }
+    }
+    return indices;
+  }
+
+  List<Track> get upcomingTracks => [
+    for (final index in _upcomingIndices)
+      _queue[index.clamp(0, _queue.length - 1)],
+  ];
+
+  // То, что уже отыграло до текущего трека. Старые записи сверху, самая
+  // свежая — прямо над «Сейчас».
+  List<Track> get historyTracks => List.unmodifiable(_history);
+
+  // В случайном порядке список — это история и мешок, а не порядок самой
+  // очереди; переставлять такие строки бессмысленно. При повторе одного
+  // трека следующий всегда тот же, поэтому редактирование тоже выключено.
+  bool get canEditQueue =>
+      _queue.length > 1 && !_shuffle && _repeat != PlaybackRepeat.one;
+
   bool get isPlaying => _playing;
   bool get isLoaded => _loaded;
   String get statusText => switch (_status) {
@@ -234,13 +327,19 @@ class PlaybackController extends ChangeNotifier {
   // Сохраняет всё, что нужно для продолжения после выгрузки процесса:
   // очередь (её порядок задаёт следующий трек), индекс, позицию и режимы.
   Future<void> persistNow() async {
-    if (_disposed) return;
+    if (_disposed || !_canPersist || _restoring) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_keyHasState, _hasPlaybackState);
       await prefs.setStringList(_keyQueue, [
         for (final track in _queue) track.id,
       ]);
+      // Полные данные очереди: после перезапуска трек можно вернуть даже
+      // раньше, чем библиотека успела прочитать папки и разрешения.
+      await prefs.setString(
+        _keyQueueJson,
+        jsonEncode([for (final track in _queue) _trackToJson(track)]),
+      );
       await prefs.setBool(_keyQueueIsLibrary, _queueIsLibrary);
       await prefs.setInt(_keyIndex, _index);
       await prefs.setInt(_keyPosition, _position.inMilliseconds);
@@ -252,38 +351,153 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
+  // Компактная запись трека для восстановления очереди. Обложка хранится
+  // ключом: сами байты лежат в CoverStore и не раздувают настройки.
+  Map<String, Object?> _trackToJson(Track track) => {
+    'id': track.id,
+    'title': track.title,
+    'artist': track.artist,
+    'origin': track.origin.name,
+    'location': track.location,
+    if (track.fileName != null) 'fileName': track.fileName,
+    if (track.duration != null) 'durationMs': track.duration!.inMilliseconds,
+    if (track.cover != null) 'cover': track.cover,
+    'customCover': track.customCover,
+  };
+
+  Track? _trackFromJson(Object? data) {
+    if (data is! Map) return null;
+    final id = data['id'];
+    final title = data['title'];
+    final artist = data['artist'];
+    final location = data['location'];
+    final originName = data['origin'];
+    if (id is! String || title is! String || artist is! String) return null;
+    if (location is! String || originName is! String) return null;
+    final origin = TrackOrigin.values.firstWhere(
+      (value) => value.name == originName,
+      orElse: () => TrackOrigin.file,
+    );
+    final durationMs = data['durationMs'];
+    final fileName = data['fileName'];
+    final cover = data['cover'];
+    return Track(
+      id: id,
+      title: title,
+      artist: artist,
+      origin: origin,
+      location: location,
+      fileName: fileName is String ? fileName : null,
+      duration: durationMs is num
+          ? Duration(milliseconds: durationMs.toInt())
+          : null,
+      cover: cover is String ? cover : null,
+      customCover: data['customCover'] == true,
+    );
+  }
+
   // Возвращает трек и позицию после полного закрытия приложения.
   // Вызывается один раз, когда библиотека уже прочитала файлы.
   // Намеренно не запускает звук: пользователь сам нажмёт play.
+  //
+  // Если источник не открылся (на телефоне разрешение на музыку спрашивают
+  // после первого кадра), сохранение на диске остаётся нетронутым. Повторный
+  // вызов restore() после выдачи доступа попробует загрузить трек снова —
+  // так последняя позиция не превращается в 00:00.
   Future<void> restore() async {
-    if (_disposed || _loaded) return;
+    if (_disposed || _loaded || _restoring) return;
+    _restoring = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (!(prefs.getBool(_keyHasState) ?? false)) return;
-      final ids = prefs.getStringList(_keyQueue) ?? const <String>[];
-      final byId = <String, Track>{};
-      for (final track in _library?.tracks ?? const <Track>[]) {
-        byId[track.id] = track;
-      }
-      for (final track in Track.builtIn) {
-        byId.putIfAbsent(track.id, () => track);
-      }
-      final queue = <Track>[];
-      for (final id in ids) {
-        final track = byId[id];
-        if (track != null) queue.add(track);
-      }
-      if (queue.isEmpty) return;
-      _queue = queue;
-      _queueIsLibrary = prefs.getBool(_keyQueueIsLibrary) ?? false;
-      _index = (prefs.getInt(_keyIndex) ?? 0).clamp(0, queue.length - 1).toInt();
-      _volume = (prefs.getDouble(_keyVolume) ?? 1).clamp(0.0, 1.0).toDouble();
-      _shuffle = prefs.getBool(_keyShuffle) ?? false;
-      final repeatName = prefs.getString(_keyRepeat) ?? PlaybackRepeat.off.name;
+
+      // Громкость и режимы возвращаем всегда, даже если очередь ещё не
+      // готова: на телефоне доступ к папкам спрашивается после первого кадра.
+      _volume = (prefs.getDouble(_keyVolume) ?? _volume)
+          .clamp(0.0, 1.0)
+          .toDouble();
+      _shuffle = prefs.getBool(_keyShuffle) ?? _shuffle;
+      final repeatName = prefs.getString(_keyRepeat) ?? _repeat.name;
       _repeat = PlaybackRepeat.values.firstWhere(
         (mode) => mode.name == repeatName,
         orElse: () => PlaybackRepeat.off,
       );
+      await _player.setVolume(_volume);
+
+      if (!(prefs.getBool(_keyHasState) ?? false)) {
+        // Сохранения нет — можно писать новое состояние с чистого листа.
+        _canPersist = true;
+        notifyListeners();
+        return;
+      }
+
+      // Сначала пробуем полную очередь: она не зависит от того, успела ли
+      // библиотека прочитать папки и получить разрешение на музыку.
+      final queue = <Track>[];
+      final rawQueue = prefs.getString(_keyQueueJson);
+      if (rawQueue != null && rawQueue.isNotEmpty) {
+        try {
+          final data = jsonDecode(rawQueue);
+          if (data is List) {
+            for (final item in data) {
+              final track = _trackFromJson(item);
+              if (track != null) queue.add(track);
+            }
+          }
+        } catch (_) {
+          // Повреждённая запись — ниже попробуем старый формат по id.
+        }
+      }
+      // Старый формат: только id, трек ищем в уже прочитанной библиотеке.
+      if (queue.isEmpty) {
+        final ids = prefs.getStringList(_keyQueue) ?? const <String>[];
+        final byId = <String, Track>{};
+        for (final track in _library?.tracks ?? const <Track>[]) {
+          byId[track.id] = track;
+        }
+        for (final id in ids) {
+          final track = byId[id];
+          if (track != null) queue.add(track);
+        }
+      }
+      if (queue.isEmpty) {
+        _canPersist = true;
+        notifyListeners();
+        return;
+      }
+
+      _queue = queue;
+      _queueIsLibrary = prefs.getBool(_keyQueueIsLibrary) ?? false;
+      _index = (prefs.getInt(_keyIndex) ?? 0)
+          .clamp(0, queue.length - 1)
+          .toInt();
+      // Сохранённая очередь библиотеки могла ссылаться на трек, которого
+      // больше нет: например, встроенные демо-треки убрали в новой версии.
+      // Библиотека уже прочитана — берём её состав, а не устаревшую копию.
+      if (_queueIsLibrary && (_library?.isReady ?? false)) {
+        final libraryTracks = _library!.tracks;
+        final currentId = _queue[_index].id;
+        final found = libraryTracks.indexWhere((item) => item.id == currentId);
+        if (found < 0) {
+          // Текущего трека нет — начинаем с начала библиотеки, без призрака.
+          _queue = List<Track>.of(libraryTracks);
+          _index = 0;
+          _hasPlaybackState = libraryTracks.isNotEmpty;
+          _loaded = false;
+          _status = PlaybackStatus.ready;
+          _duration = libraryTracks.isEmpty
+              ? Duration.zero
+              : (libraryTracks.first.duration ?? Duration.zero);
+          _position = Duration.zero;
+          _pendingResume = Duration.zero;
+          _canPersist = true;
+          notifyListeners();
+          unawaited(persistNow());
+          return;
+        }
+        _queue = List<Track>.of(libraryTracks);
+        _index = found;
+      }
+      if (_shuffle) _shuffleHistory.reset(_index, _queue.length);
       _hasPlaybackState = true;
       final saved = Duration(milliseconds: prefs.getInt(_keyPosition) ?? 0);
       final track = _queue[_index];
@@ -301,25 +515,61 @@ class PlaybackController extends ChangeNotifier {
             position = Duration(milliseconds: limit);
           }
         }
-        if (position > Duration.zero) await _player.seek(position);
         _duration = known ?? Duration.zero;
         _position = position;
+        _pendingResume = Duration.zero;
+        // Пока аудио догоняет восстановленную позицию, первый нулевой тик
+        // плеера не должен сбросить подпись времени в начало.
+        _lastPolledPosition = position;
+        _lastLocalAction = DateTime.now();
+        _lastSeekAction = position > Duration.zero ? DateTime.now() : null;
+        if (position > Duration.zero) {
+          await _player.seek(position);
+          // Часть платформ применяет seek только после полной подготовки
+          // источника. Если позиция всё ещё ноль — повторяем один раз.
+          final applied = await _player.getCurrentPosition();
+          if (applied == null || applied.inMilliseconds < 100) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            await _player.seek(position);
+          }
+          _lastSeekAction = DateTime.now();
+        }
         _loaded = true;
         _playing = false;
         _status = PlaybackStatus.paused;
+        // Только теперь можно писать: до этого момента на диске лежит
+        // последняя позиция, и запись нуля её бы уничтожила.
+        _canPersist = true;
         notifyListeners();
       } catch (_) {
-        // Файл могли удалить с телефона — трек остаётся в очереди, но
-        // загрузится только по нажатию play.
+        // Файл могли удалить с телефона или доступ ещё не выдан. Очередь и
+        // сохранённое время показываем как есть, но на диск ничего не пишем:
+        // следующий restore() (после разрешения) попробует снова.
         _loaded = false;
         _duration = track.duration ?? Duration.zero;
-        _position = Duration.zero;
+        _position = saved;
+        _pendingResume = saved;
         _status = PlaybackStatus.ready;
         notifyListeners();
       }
     } catch (_) {
-      // Сохранения нет или хранилище недоступно — обычный запуск.
+      // Хранилище недоступно — обычный запуск, без ложной записи.
+      _canPersist = true;
+    } finally {
+      _restoring = false;
     }
+  }
+
+  // Повторная попытка после выдачи доступа к музыке или возвращения из
+  // другого приложения. Если плеер уже загружен, вызов ничего не делает.
+  Future<void> retryRestore() async {
+    if (_disposed || _loaded) return;
+    if (_restoring) {
+      // Первая попытка ещё идёт: даём ей закончиться, затем пробуем снова.
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+    }
+    if (_disposed || _loaded) return;
+    await restore();
   }
 
   void _scheduleMediaSession() {
@@ -345,6 +595,14 @@ class PlaybackController extends ChangeNotifier {
       durationMs: _duration.inMilliseconds,
       repeatMode: _repeat.name,
       shuffle: _shuffle,
+      repeatLabel: switch (_repeat) {
+        PlaybackRepeat.off => L10n.t("Повтор выключен", "Repeat off"),
+        PlaybackRepeat.all => L10n.t("Повтор всего списка", "Repeat all"),
+        PlaybackRepeat.one => L10n.t("Повтор одного трека", "Repeat one"),
+      },
+      shuffleLabel: _shuffle
+          ? L10n.t("Перемешивание включено", "Shuffle on")
+          : L10n.t("Перемешивание выключено", "Shuffle off"),
       artwork: _mediaArtwork,
     );
   }
@@ -427,8 +685,34 @@ class PlaybackController extends ChangeNotifier {
   }
 
   void _onSkinChanged() {
+    refreshThemeArt();
+  }
+
+  // Пересобрать фон и картинки под текущую палитру. Вызывается при смене
+  // скина или своих цветов: размытая обложка окрашивается в цвета темы,
+  // поэтому без пересборки на экране остаётся старый оттенок.
+  void refreshThemeArt() {
     _loadImages();
     _loadCoverArt();
+  }
+
+  // Запоминаем трек, который играл до текущего. Вызывается в момент
+  // запуска нового трека (обычный переход, кроссфейд, выбор в очереди).
+  void _markStarted() {
+    final current = _queue.isEmpty ? null : track;
+    final previous = _startedTrack;
+    if (previous != null && (current == null || previous.id != current.id)) {
+      _history.add(previous);
+      if (_history.length > _historyLimit) {
+        _history.removeRange(0, _history.length - _historyLimit);
+      }
+    }
+    // Текущий трек не должен одновременно висеть в «Ранее»: если его
+    // вернули из истории, старая запись больше не актуальна.
+    if (current != null) {
+      _history.removeWhere((item) => item.id == current.id);
+    }
+    _startedTrack = current;
   }
 
   Future<void> _loadCoverArt() async {
@@ -450,7 +734,10 @@ class PlaybackController extends ChangeNotifier {
       final key = current?.cover;
       bytes = key == null ? null : await coverStore.loadBytes(key);
     }
-    final art = await loadCoverArt(data: bytes);
+    final art = await loadCoverArt(
+      data: bytes,
+      fallback: AppColors.accentCoverPalette,
+    );
     if (_disposed || request != _coverRequest) {
       art?.dispose();
       return;
@@ -512,20 +799,32 @@ class PlaybackController extends ChangeNotifier {
         _stalledTicks = 0;
       }
 
+      // Во время кроссфейда уходящий трек может дойти до конца и замереть,
+      // хотя музыка продолжается: это не пауза, переходом управляет fade.
+      if (_crossfading) {
+        _advanceTicks = 0;
+        _stalledTicks = 0;
+      }
+
       // Воспроизведение считаем внешним, если позиция растёт три тика подряд
       // (одиночный скачок — это перемотка). Пауза — если рост пропал на ~0,3 с.
       bool newIsPlaying = _playing;
       PlaybackStatus? newStatus;
-      if (!inLocalGrace && !_playing && _advanceTicks >= 3) {
+      if (!inLocalGrace && !_crossfading && !_playing && _advanceTicks >= 3) {
         newIsPlaying = true;
         newStatus = PlaybackStatus.playing;
-      } else if (!inLocalGrace && _playing && _stalledTicks >= 3) {
+      } else if (!inLocalGrace &&
+          !_crossfading &&
+          _playing &&
+          _stalledTicks >= 3) {
         newIsPlaying = false;
         newStatus = PlaybackStatus.paused;
         _stalledTicks = 0;
       }
 
-      final newPosition = seekPending ? _position : (position ?? _position);
+      final newPosition = seekPending
+          ? _position
+          : _keepPausedPosition(position ?? _position);
       final newDuration =
           (duration != null &&
               duration > Duration.zero &&
@@ -545,6 +844,11 @@ class PlaybackController extends ChangeNotifier {
         // Держим системный попап в курсе: play или пауза.
         if (playingChanged) setMediaPlaybackState(newIsPlaying);
       }
+      // Кроссфейд запускаем только при естественном ходе трека, а не после
+      // перемотки или локального клика. Проверка секунд внутри метода.
+      if (advanced && !inLocalGrace && !seekPending && _playing) {
+        unawaited(_maybeStartCrossfade(newPosition));
+      }
     } catch (_) {
       // Позиция недоступна (ещё не загружено) — просто ждём следующий тик.
     } finally {
@@ -552,11 +856,164 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
+  // КРОССФЕЙД
+  // Следующий трек известен заранее: в обычном режиме это сосед по списку,
+  // в случайном — первый из мешка. До конца текущего трека остаётся N секунд,
+  // поэтому оба плеера плавно меняют громкость.
+
+  int? _peekNextIndex({required bool automatic}) {
+    if (_queue.isEmpty) return null;
+    if (automatic && _repeat == PlaybackRepeat.one) return _index;
+    if (_shuffle) return _shuffleHistory.peekNext(_index, _queue.length);
+    return nextTrackIndex(
+      current: _index,
+      length: _queue.length,
+      shuffle: false,
+      repeat: _repeat,
+      automatic: automatic,
+    );
+  }
+
+  int? _commitNextIndex({required bool automatic}) {
+    if (_queue.isEmpty) return null;
+    if (automatic && _repeat == PlaybackRepeat.one) return _index;
+    if (_shuffle) return _shuffleHistory.next(_index, _queue.length);
+    return nextTrackIndex(
+      current: _index,
+      length: _queue.length,
+      shuffle: false,
+      repeat: _repeat,
+      automatic: automatic,
+    );
+  }
+
+  Future<void> _maybeStartCrossfade(Duration position) async {
+    final seconds = _crossfadeSeconds();
+    if (seconds <= 0 || _crossfading || _disposed) return;
+    if (!_playing || _scrubbing || _repeat == PlaybackRepeat.one) return;
+    if (_queue.length < 2 || _duration <= Duration.zero) return;
+    final remaining = _duration - position;
+    final fade = Duration(seconds: seconds);
+    if (remaining <= Duration.zero || remaining > fade) return;
+    final target = _peekNextIndex(automatic: true);
+    if (target == null || target == _index) return;
+
+    _crossfading = true;
+    _crossfadeTarget = target;
+    _lastLocalAction = DateTime.now();
+    final idle = _idle;
+    try {
+      await idle.stop();
+      // Тот же «смешивающий» контекст: входящий трек не должен забирать
+      // фокус у уходящего и ставить его на паузу.
+      await idle.setVolume(0);
+      await idle.play(_sourceFor(_queue[target]));
+      // play() мог выставить громкость по умолчанию — глушим ещё раз.
+      await idle.setVolume(0);
+    } catch (_) {
+      _crossfading = false;
+      _crossfadeTarget = null;
+      try {
+        await idle.stop();
+      } catch (_) {
+        // Второй плеер не запустился — обычная смена трека сработает сама.
+      }
+      return;
+    }
+    // Пока готовили источник, кроссфейд могли отменить (пауза, перемотка).
+    if (_disposed || !_crossfading || _crossfadeTarget != target) {
+      _crossfading = false;
+      _crossfadeTarget = null;
+      unawaited(idle.stop());
+      unawaited(idle.setVolume(0));
+      return;
+    }
+
+    final started = DateTime.now();
+    final fadeMs = fade.inMilliseconds;
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+      if (_disposed || !_crossfading) return;
+      final elapsed = DateTime.now().difference(started).inMilliseconds;
+      final t = (elapsed / fadeMs).clamp(0.0, 1.0);
+      _player.setVolume(_volume * (1 - t));
+      idle.setVolume(_volume * t);
+      if (t >= 1) unawaited(_finishCrossfade(target));
+    });
+  }
+
+  Future<void> _finishCrossfade(int target) async {
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    if (_disposed || !_crossfading || _crossfadeTarget != target) return;
+    _crossfading = false;
+    _crossfadeTarget = null;
+
+    final old = _player;
+    _active = 1 - _active;
+    final fresh = _player;
+    _index = _shuffle
+        ? _shuffleHistory.adopt(_index, _queue.length, target)
+        : target.clamp(0, _queue.length - 1);
+    _markStarted();
+    final track = _queue[_index];
+    _lastLocalAction = DateTime.now();
+    _lastSeekAction = null;
+    _lastPolledPosition = null;
+    _advanceTicks = 0;
+    _stalledTicks = 0;
+    _loaded = true;
+    _playing = true;
+    _status = PlaybackStatus.playing;
+    try {
+      await old.pause();
+      await old.stop();
+    } catch (_) {
+      // Старый трек уже закончился — остановка не обязательна.
+    }
+    Duration? liveDuration;
+    try {
+      await fresh.setVolume(_volume);
+      liveDuration = await fresh.getDuration();
+      _position = await fresh.getCurrentPosition() ?? Duration.zero;
+    } catch (_) {
+      _position = Duration.zero;
+    }
+    _duration = liveDuration != null && liveDuration > Duration.zero
+        ? liveDuration
+        : track.duration ?? Duration.zero;
+    _loadCoverArt();
+    setMediaMetadata(
+      title: track.title,
+      artist: track.artist,
+      artwork: Uri.base.resolve('assets/assets/cover.png').toString(),
+    );
+    if (_disposed) return;
+    notifyListeners();
+    setMediaPlaybackState(true);
+  }
+
+  // Отменяет кроссфейд: второй плеер замолкает, текущий возвращает громкость.
+  void _cancelCrossfade() {
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    if (!_crossfading) return;
+    _crossfading = false;
+    _crossfadeTarget = null;
+    final idle = _idle;
+    unawaited(idle.stop());
+    unawaited(idle.setVolume(0));
+    unawaited(_player.setVolume(_volume));
+  }
+
   // Запуск ТРЕКА С НУЛЯ (при переключении треков).
   Future<void> _playCurrentTrack() async {
     if (_queue.isEmpty) return;
+    _cancelCrossfade();
+    _markStarted();
     _lastLocalAction = DateTime.now();
     _hasPlaybackState = true;
+    _canPersist = true;
     // Фон и обложка меняются вместе с треком.
     _loadCoverArt();
     try {
@@ -566,6 +1023,18 @@ class PlaybackController extends ChangeNotifier {
       // Громкость приложения живёт в GainNode веба; после stop() ставим её
       // ещё раз, чтобы новый трек не начал играть на полной.
       await _player.setVolume(_volume);
+      // Если восстановить источник сразу не удалось (не выдан доступ), но
+      // пользователь уже нажал play, возвращаем его сохранённое место.
+      final resume = _pendingResume;
+      _pendingResume = Duration.zero;
+      if (resume > Duration.zero) {
+        await _player.seek(resume);
+        _position = resume;
+        _lastPolledPosition = resume;
+        _lastSeekAction = DateTime.now();
+      } else {
+        _position = Duration.zero;
+      }
       setMediaMetadata(
         title: track.title,
         artist: track.artist,
@@ -574,7 +1043,6 @@ class PlaybackController extends ChangeNotifier {
       );
       if (_disposed) return;
       _loaded = true;
-      _position = Duration.zero;
       _playing = true;
       _status = PlaybackStatus.playing;
       notifyListeners();
@@ -589,26 +1057,31 @@ class PlaybackController extends ChangeNotifier {
   }
 
   // Источник звука зависит от того, откуда пришёл трек.
-  Source _sourceFor(Track track) {
+  AudioSourceRef _sourceFor(Track track) {
     switch (track.origin) {
       case TrackOrigin.asset:
-        return AssetSource(track.location);
+        return AudioSourceRef(AudioSourceKind.asset, track.location);
       case TrackOrigin.file:
-        return DeviceFileSource(track.location);
+        return AudioSourceRef(AudioSourceKind.file, track.location);
       case TrackOrigin.blob:
-        return UrlSource(track.location);
+        return AudioSourceRef(AudioSourceKind.url, track.location);
     }
   }
 
   Future<void> togglePlay() async {
     _lastLocalAction = DateTime.now();
     if (_playing) {
+      // Пауза во время кроссфейда: второй трек замолкает, остаёмся на текущем.
+      _cancelCrossfade();
       await _player.pause();
       if (_disposed) return;
       _playing = false;
       _status = PlaybackStatus.paused;
       notifyListeners();
       setMediaPlaybackState(false);
+      // Пауза — самый вероятный момент, когда пользователь сворачивает
+      // приложение. Пишем сразу, не ждём 700 мс: процесс могут выгрузить.
+      unawaited(persistNow());
       return;
     }
     if (!_loaded) {
@@ -616,8 +1089,20 @@ class PlaybackController extends ChangeNotifier {
       _playCurrentTrack();
       return;
     }
+    // Продолжаем восстановленный трек: с этого момента он считается
+    // текущим, и при следующем переходе попадёт в «Ранее».
+    if (_queue.isNotEmpty) _startedTrack ??= track;
     // Пауза фиксирует текущую позицию аудиоэлемента. Это важно, если его
     // поставили на паузу извне (AirPods): иначе resume() начнёт с нуля.
+    // Заодно догоняем сохранённую позицию, если после запуска приложения
+    // аудиоэлемент не применил seek и стоит на нуле.
+    if (_position > Duration.zero) {
+      final current = await _player.getCurrentPosition();
+      if (current == null || current.inMilliseconds < 100) {
+        await _player.seek(_position);
+        _lastSeekAction = DateTime.now();
+      }
+    }
     await _player.pause();
     await _player.resume();
     if (_disposed) return;
@@ -633,10 +1118,21 @@ class PlaybackController extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Эквалайзер применяется к обоим движкам: во время кроссфейда входящий
+  // трек должен звучать с теми же полосами, что и уходящий. На Windows это
+  // реальный фильтр libmpv, на телефоне — пустая операция (там работает
+  // системный эквалайзер через мост Android).
+  Future<void> setEqualizer(List<double> bands) async {
+    for (final engine in _players) {
+      await engine.setEqualizer(bands);
+    }
+  }
+
   // Перемотка по полосе: доля 0..1 от длительности.
   // Подпись времени обновляем сразу, аудио — не чаще раза в 120 мс.
   void seekTo(double fraction) {
     if (_duration.inMilliseconds <= 0) return;
+    _cancelCrossfade();
     final target = _seekTarget(fraction);
     // Перемотка тоже локальное действие: иначе медленное движение бегунка
     // на паузе выглядит для опроса как «воспроизведение пошло».
@@ -655,6 +1151,7 @@ class PlaybackController extends ChangeNotifier {
   // Отпустили бегунок — перематываем точно в конечную точку.
   void finishSeek(double fraction) {
     if (_duration.inMilliseconds <= 0) return;
+    _cancelCrossfade();
     _scrubbing = false;
     _lastSeekSent = DateTime.fromMillisecondsSinceEpoch(0);
     _lastSeekAction = DateTime.now();
@@ -667,6 +1164,7 @@ class PlaybackController extends ChangeNotifier {
     _position = target;
     notifyListeners();
     _player.seek(target);
+    unawaited(persistNow());
   }
 
   // Перемотка не должна попадать ровно в конец: иначе плеер считает трек
@@ -709,32 +1207,164 @@ class PlaybackController extends ChangeNotifier {
     return true;
   }
 
+  // Восстановленная позиция не должна обнуляться, если аудиоэлемент ещё
+  // не применил seek после запуска (на медленных телефонах это бывает).
+  // Ноль на паузе при уже известной ненулевой позиции — это «ещё не
+  // догнал», а не «трек перемотали в начало»: ручная перемотка в ноль
+  // сразу выставляет _position в ноль и сюда не попадает.
+  Duration _keepPausedPosition(Duration polled) {
+    if (!_playing && _position > Duration.zero && polled == Duration.zero) {
+      return _position;
+    }
+    return polled;
+  }
+
   // Играть список с выбранного места: так запускаются библиотека,
   // избранное, плейлист и результаты поиска. Дальше стрелки листают
   // именно этот список.
   void playFrom(List<Track> tracks, int index, {bool autoplay = true}) {
     if (tracks.isEmpty) return;
+    _cancelCrossfade();
+    _rememberCurrent();
     _queueIsLibrary = false;
     _queue = List<Track>.of(tracks);
     _index = index.clamp(0, _queue.length - 1);
+    if (_shuffle) _shuffleHistory.reset(_index, _queue.length);
     _hasPlaybackState = true;
+    _canPersist = true;
+    _pendingResume = Duration.zero;
     notifyListeners();
     if (autoplay) _playCurrentTrack();
   }
 
   // Вернуть очередь ко всей библиотеке (например, после поиска).
   void playLibrary({Track? start}) {
-    final tracks = _library?.tracks ?? Track.builtIn;
+    final tracks = _library?.tracks ?? const <Track>[];
     if (tracks.isEmpty) return;
+    _cancelCrossfade();
+    _rememberCurrent();
     _queueIsLibrary = true;
     _queue = List<Track>.of(tracks);
     final index = start == null
         ? 0
         : _queue.indexWhere((t) => t.id == start.id);
     _index = index < 0 ? 0 : index;
+    if (_shuffle) _shuffleHistory.reset(_index, _queue.length);
     _hasPlaybackState = true;
+    _canPersist = true;
+    _pendingResume = Duration.zero;
     notifyListeners();
     _playCurrentTrack();
+  }
+
+  // Запустить строку из «Дальше»: клик по треку в очереди сразу включает
+  // его, а не только переставляет. Индекс — позиция в upcomingTracks.
+  void playUpcoming(int index) {
+    if (_queue.isEmpty) return;
+    final indices = _upcomingIndices;
+    if (index < 0 || index >= indices.length) return;
+    final absolute = indices[index];
+    _cancelCrossfade();
+    _rememberCurrent();
+    _index = _shuffle
+        ? _shuffleHistory.adopt(_index, _queue.length, absolute)
+        : absolute.clamp(0, _queue.length - 1);
+    _hasPlaybackState = true;
+    _canPersist = true;
+    notifyListeners();
+    _playCurrentTrack();
+  }
+
+  // Вернуть трек из «Ранее». Если его уже нет в очереди (удалили или
+  // сменили список), ставим сразу после текущего — так он снова играет,
+  // а не пропадает молча.
+  void playHistory(int index) {
+    if (index < 0 || index >= _history.length) return;
+    final target = _history[index];
+    var absolute = _queue.indexWhere((item) => item.id == target.id);
+    if (absolute < 0) {
+      absolute = (_index + 1).clamp(0, _queue.length);
+      _queue.insert(absolute, target);
+      _queueIsLibrary = false;
+    }
+    _cancelCrossfade();
+    _rememberCurrent();
+    _index = _shuffle
+        ? _shuffleHistory.adopt(_index, _queue.length, absolute)
+        : absolute.clamp(0, _queue.length - 1);
+    _hasPlaybackState = true;
+    _canPersist = true;
+    notifyListeners();
+    _playCurrentTrack();
+  }
+
+  // Восстановленный на паузе трек ещё не запускался в этом сеансе, но он
+  // уже выбран в очереди. Перед переходом к другому треку запоминаем его
+  // как отправную точку, чтобы он попал в «Ранее» при первой же смене.
+  void _rememberCurrent() {
+    if (_queue.isNotEmpty) _startedTrack ??= track;
+  }
+
+  // РЕДАКТИРОВАНИЕ ОЧЕРЕДИ
+  // Индексы в диалоге — позиции в списке upcomingTracks, а не в самой
+  // очереди: при повторе всего списка хвост зациклен, и строки могут идти
+  // не по порядку. Текущий трек всегда остаётся на месте: его ищут по id
+  // после перестановки, поэтому сдвиг соседей не сбивает играющий трек.
+  void moveUpcoming(int from, int to) {
+    if (!canEditQueue) return;
+    final indices = _upcomingIndices;
+    if (from < 0 || from >= indices.length) return;
+    if (to < 0 || to >= indices.length) return;
+    if (from == to) return;
+    final currentId = _queue.isEmpty ? null : track.id;
+    final fromAbs = indices[from];
+    final toAbs = indices[to];
+    final item = _queue.removeAt(fromAbs);
+    var insertAt = toAbs;
+    if (fromAbs < insertAt) insertAt--;
+    _queue.insert(insertAt.clamp(0, _queue.length), item);
+    _restoreIndexById(currentId);
+    _queueIsLibrary = false;
+    _hasPlaybackState = true;
+    _canPersist = true;
+    notifyListeners();
+    unawaited(persistNow());
+  }
+
+  void removeUpcoming(int index) {
+    if (!canEditQueue) return;
+    final indices = _upcomingIndices;
+    if (index < 0 || index >= indices.length) return;
+    final absolute = indices[index];
+    if (absolute == _index) return;
+    final currentId = _queue.isEmpty ? null : track.id;
+    _queue.removeAt(absolute);
+    _restoreIndexById(currentId);
+    _queueIsLibrary = false;
+    _hasPlaybackState = true;
+    _canPersist = true;
+    notifyListeners();
+    unawaited(persistNow());
+  }
+
+  void _restoreIndexById(String? currentId) {
+    if (currentId == null) {
+      _index = _index.clamp(0, _queue.length - 1);
+      return;
+    }
+    final found = _queue.indexWhere((item) => item.id == currentId);
+    _index = found < 0 ? 0 : found;
+  }
+
+  // Если состав очереди изменился, старые индексы истории больше не
+  // указывают на те же треки: начинаем случайный круг заново с текущего.
+  void _resetShuffleForQueue(List<String> beforeIds) {
+    if (!_shuffle) return;
+    final after = [for (final item in _queue) item.id];
+    if (!listEquals(beforeIds, after)) {
+      _cancelCrossfade();
+      _shuffleHistory.reset(_index, _queue.length);
+    }
   }
 
   // Библиотека поменялась: очередь библиотеки обновляем целиком, а
@@ -742,16 +1372,26 @@ class PlaybackController extends ChangeNotifier {
   void _onLibraryChanged() {
     if (_disposed) return;
     final tracks = _library?.tracks ?? const <Track>[];
+    final beforeIds = [for (final item in _queue) item.id];
     final previousCover = _queue.isEmpty ? null : track.cover;
     final previousArtwork = _queue.isEmpty ? null : track.artwork;
     final previousCustom = _queue.isEmpty ? false : track.customCover;
     if (_queueIsLibrary) {
       final currentId = _queue.isEmpty ? null : track.id;
-      _queue = List<Track>.of(tracks);
       final index = currentId == null
-          ? 0
-          : _queue.indexWhere((t) => t.id == currentId);
+          ? -1
+          : tracks.indexWhere((t) => t.id == currentId);
+      // Восстановленная очередь может содержать треки, которых библиотека
+      // ещё не видит: на телефоне доступ к папкам выдаётся после первого
+      // кадра. Пока библиотека не готова, не затираем очередь и не прыгаем
+      // на трек 1. Если же она уже прочитана, а трека в ней нет — трек
+      // действительно исчез, и очередь пора заменить.
+      if (currentId != null && index < 0 && !(_library?.isReady ?? false)) {
+        return;
+      }
+      _queue = List<Track>.of(tracks);
       _index = index < 0 ? 0 : index;
+      _resetShuffleForQueue(beforeIds);
       // Обложку могли поменять в контекстном меню — перечитываем фон.
       final currentArtwork = _queue.isEmpty ? null : track.artwork;
       if ((_queue.isEmpty ? null : track.cover) != previousCover ||
@@ -793,6 +1433,25 @@ class PlaybackController extends ChangeNotifier {
         ? 0
         : _queue.indexWhere((t) => t.id == currentId);
     _index = index < 0 ? 0 : index;
+    if (index < 0) {
+      // Текущий трек исчез из библиотеки (файл удалили). Позиция от него
+      // не должна достаться следующему треку: останавливаем звук и
+      // начинаем выбранный трек с нуля.
+      _cancelCrossfade();
+      if (_loaded) unawaited(_player.stop());
+      _loaded = false;
+      _status = PlaybackStatus.ready;
+      _position = Duration.zero;
+      _pendingResume = Duration.zero;
+      _lastPolledPosition = Duration.zero;
+      _duration = _queue.isEmpty
+          ? Duration.zero
+          : (track.duration ?? Duration.zero);
+      _hasPlaybackState = _queue.isNotEmpty;
+      _canPersist = true;
+      unawaited(persistNow());
+    }
+    _resetShuffleForQueue(beforeIds);
     if (coverChanged) _loadCoverArt();
     notifyListeners();
   }
@@ -800,18 +1459,23 @@ class PlaybackController extends ChangeNotifier {
   // Случайный порядок и повтор: состояние живёт здесь, поэтому обе кнопки
   // (полный и мини-плеер) и горячие клавиши всегда показывают одно и то же.
   void toggleShuffle() {
+    _cancelCrossfade();
     _shuffle = !_shuffle;
+    if (_shuffle) _shuffleHistory.reset(_index, _queue.length);
     notifyListeners();
   }
 
   void setShuffle(bool value) {
     if (_shuffle == value) return;
+    _cancelCrossfade();
     _shuffle = value;
+    if (_shuffle) _shuffleHistory.reset(_index, _queue.length);
     notifyListeners();
   }
 
   // Выкл. → весь список → один трек → выкл.
   void cycleRepeat() {
+    _cancelCrossfade();
     _repeat = switch (_repeat) {
       PlaybackRepeat.off => PlaybackRepeat.all,
       PlaybackRepeat.all => PlaybackRepeat.one,
@@ -822,6 +1486,7 @@ class PlaybackController extends ChangeNotifier {
 
   void setRepeatMode(PlaybackRepeat mode) {
     if (_repeat == mode) return;
+    _cancelCrossfade();
     _repeat = mode;
     notifyListeners();
   }
@@ -830,13 +1495,8 @@ class PlaybackController extends ChangeNotifier {
   // на последнем треке возвращается к началу, даже если повтор выключен.
   void playNext({bool automatic = false}) {
     if (_queue.isEmpty) return;
-    final next = nextTrackIndex(
-      current: _index,
-      length: _queue.length,
-      shuffle: _shuffle,
-      repeat: _repeat,
-      automatic: automatic,
-    );
+    _cancelCrossfade();
+    final next = _commitNextIndex(automatic: automatic);
     if (next == null) {
       // Список закончился, повтор выключен: остаёмся на последнем треке.
       _playing = false;
@@ -847,6 +1507,7 @@ class PlaybackController extends ChangeNotifier {
       return;
     }
     // «Повтор одного» при автопереходе — тот же трек с начала.
+    _rememberCurrent();
     _index = next;
     notifyListeners();
     _playCurrentTrack();
@@ -854,11 +1515,18 @@ class PlaybackController extends ChangeNotifier {
 
   void playPrevious() {
     if (_queue.isEmpty) return;
-    _index = previousTrackIndex(
-      current: _index,
-      length: _queue.length,
-      shuffle: _shuffle,
-    );
+    _cancelCrossfade();
+    _rememberCurrent();
+    if (_shuffle) {
+      // В случайном режиме идём строго по истории прослушивания.
+      _index = _shuffleHistory.previous(_queue.length) ?? _index;
+    } else {
+      _index = previousTrackIndex(
+        current: _index,
+        length: _queue.length,
+        shuffle: false,
+      );
+    }
     notifyListeners();
     _playCurrentTrack();
   }
@@ -872,10 +1540,19 @@ class PlaybackController extends ChangeNotifier {
     _library?.removeListener(_onLibraryChanged);
     _syncTimer?.cancel();
     _sleepTick?.cancel();
-    _durationSub.cancel();
-    _positionSub.cancel();
-    _completeSub.cancel();
-    _player.dispose();
+    _crossfadeTimer?.cancel();
+    for (final sub in _durationSubs) {
+      sub.cancel();
+    }
+    for (final sub in _positionSubs) {
+      sub.cancel();
+    }
+    for (final sub in _completeSubs) {
+      sub.cancel();
+    }
+    for (final player in _players) {
+      unawaited(player.dispose());
+    }
     _thumbImage?.dispose();
     _emptyTrackImage?.dispose();
     _filledTrackImage?.dispose();

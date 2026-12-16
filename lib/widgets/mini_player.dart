@@ -19,11 +19,16 @@ class MiniPlayer extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onExpand,
+    this.onExpandDrag,
+    this.onExpandDragEnd,
     this.compact = false,
   });
 
   final PlaybackController controller;
   final VoidCallback onExpand;
+  // Свайп вверх: progress 0 — мини-плеер, 1 — полный плеер.
+  final ValueChanged<double>? onExpandDrag;
+  final ValueChanged<bool>? onExpandDragEnd;
 
   // Компактный вид для низкого окна (телефон в альбомной ориентации):
   // без обложки, с меньшими отступами — карточка занимает вдвое меньше
@@ -36,7 +41,81 @@ class MiniPlayer extends StatefulWidget {
 
 class _MiniPlayerState extends State<MiniPlayer> {
   bool _hover = false;
-  double _swipe = 0;
+
+  // Свайп вверх по мини-плееру. Слушаем указатель напрямую, чтобы карточка
+  // ехала за пальцем, а не ждала окончания жеста. Кнопки и ползунки внутри
+  // продолжают получать свои нажатия.
+  int? _dragPointer;
+  Offset? _dragStart;
+  Offset? _lastPoint;
+  Duration? _lastTime;
+  bool _dragging = false;
+  double _dragDy = 0;
+  double _velocity = 0;
+  double _dragHeight = 1;
+
+  void _pointerDown(PointerDownEvent event) {
+    if (widget.onExpandDrag == null || _dragPointer != null) return;
+    _dragPointer = event.pointer;
+    _dragStart = event.position;
+    _lastPoint = event.position;
+    _lastTime = event.timeStamp;
+    _dragDy = 0;
+    _velocity = 0;
+    _dragging = false;
+    _dragHeight = (MediaQuery.sizeOf(
+      context,
+    ).height).clamp(1.0, double.infinity);
+  }
+
+  void _pointerMove(PointerMoveEvent event) {
+    final start = _dragStart;
+    if (event.pointer != _dragPointer || start == null) return;
+    final dy = event.position.dy - start.dy;
+    final dx = event.position.dx - start.dx;
+    final last = _lastPoint;
+    final lastTime = _lastTime;
+    if (last != null && lastTime != null) {
+      final micros = (event.timeStamp - lastTime).inMicroseconds;
+      if (micros > 0) {
+        _velocity = (event.position.dy - last.dy) / micros * 1000000;
+      }
+    }
+    _lastPoint = event.position;
+    _lastTime = event.timeStamp;
+    if (!_dragging) {
+      // Вверх и заметно вертикальнее, чем горизонтально.
+      if (-dy < 12 || -dy < dx.abs()) return;
+      _dragging = true;
+    }
+    _dragDy = dy > 0 ? 0 : -dy;
+    widget.onExpandDrag!((_dragDy / _dragHeight).clamp(0.0, 1.0));
+  }
+
+  void _pointerUp(PointerUpEvent event) {
+    if (event.pointer != _dragPointer) return;
+    final started = _dragging;
+    final open = started && (_dragDy > _dragHeight * 0.06 || _velocity < -350);
+    _resetDrag();
+    if (started) widget.onExpandDragEnd?.call(open);
+  }
+
+  void _pointerCancel(PointerCancelEvent event) {
+    if (event.pointer != _dragPointer) return;
+    final started = _dragging;
+    _resetDrag();
+    if (started) widget.onExpandDragEnd?.call(false);
+  }
+
+  void _resetDrag() {
+    _dragPointer = null;
+    _dragStart = null;
+    _lastPoint = null;
+    _lastTime = null;
+    _dragging = false;
+    _dragDy = 0;
+    _velocity = 0;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -54,113 +133,102 @@ class _MiniPlayerState extends State<MiniPlayer> {
                 cursor: SystemMouseCursors.click,
                 onEnter: (_) => setState(() => _hover = true),
                 onExit: (_) => setState(() => _hover = false),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: widget.onExpand,
-                  // Свайп вверх по мини-плееру раскрывает полный плеер.
-                  // Порог небольшой: карточка низкая, длинный жест не нужен.
-                  onVerticalDragStart: (_) => _swipe = 0,
-                  onVerticalDragUpdate: (details) => _swipe += details.delta.dy,
-                  onVerticalDragEnd: (details) {
-                    final open =
-                        _swipe < -24 || (details.primaryVelocity ?? 0) < -350;
-                    _swipe = 0;
-                    if (open) widget.onExpand();
-                  },
-                  onVerticalDragCancel: () => _swipe = 0,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface.withValues(alpha: 0.94),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: _hover
-                            ? AppColors.purple.withValues(alpha: 0.55)
-                            : AppColors.border,
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: _pointerDown,
+                  onPointerMove: _pointerMove,
+                  onPointerUp: _pointerUp,
+                  onPointerCancel: _pointerCancel,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.onExpand,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface.withValues(alpha: 0.94),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: _hover
+                              ? AppColors.purple.withValues(alpha: 0.55)
+                              : AppColors.border,
+                        ),
                       ),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x88000000),
-                          blurRadius: 24,
-                          offset: Offset(0, 10),
-                        ),
-                      ],
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        // Полоса длительности на самом верху карточки.
-                        Padding(
-                          padding: compact
-                              ? const EdgeInsets.fromLTRB(12, 5, 12, 0)
-                              : const EdgeInsets.fromLTRB(14, 9, 14, 0),
-                          child: _MiniSeekBar(
-                            progress: playback.progress,
-                            onSeek: playback.seekTo,
-                            onSeekEnd: playback.finishSeek,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // Полоса длительности на самом верху карточки.
+                          Padding(
+                            padding: compact
+                                ? const EdgeInsets.fromLTRB(12, 5, 12, 0)
+                                : const EdgeInsets.fromLTRB(14, 9, 14, 0),
+                            child: _MiniSeekBar(
+                              progress: playback.progress,
+                              onSeek: playback.seekTo,
+                              onSeekEnd: playback.finishSeek,
+                            ),
                           ),
-                        ),
-                        Padding(
-                          padding: compact
-                              ? const EdgeInsets.fromLTRB(10, 2, 8, 6)
-                              : const EdgeInsets.fromLTRB(12, 6, 10, 10),
-                          child: LayoutBuilder(
-                            builder: (context, constraints) {
-                              // На узкой карточке прячем обложку, чтобы
-                              // название и полоса громкости остались.
-                              final width = constraints.maxWidth;
-                              final showCover = !compact && width >= 360;
-                              final sliderWidth = compact
-                                  ? 44.0
-                                  : width >= 420
-                                  ? 76.0
-                                  : width >= 330
-                                  ? 56.0
-                                  : 44.0;
-                              return Row(
-                                children: [
-                                  if (showCover) ...[
-                                    _cover(playback),
-                                    const SizedBox(width: 12),
+                          Padding(
+                            padding: compact
+                                ? const EdgeInsets.fromLTRB(10, 2, 8, 6)
+                                : const EdgeInsets.fromLTRB(12, 6, 10, 10),
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                // На узкой карточке прячем обложку, чтобы
+                                // название и полоса громкости остались.
+                                final width = constraints.maxWidth;
+                                final showCover = !compact;
+                                final sliderWidth = compact
+                                    ? 44.0
+                                    : width >= 420
+                                    ? 76.0
+                                    : width >= 330
+                                    ? 56.0
+                                    : 44.0;
+                                return Row(
+                                  children: [
+                                    if (showCover) ...[
+                                      _cover(playback),
+                                      const SizedBox(width: 12),
+                                    ],
+                                    Expanded(child: _titles(playback)),
+                                    const SizedBox(width: 8),
+                                    _MiniVolume(
+                                      volume: playback.volume,
+                                      width: sliderWidth,
+                                      onChanged: playback.setVolume,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    _MiniToggleButton(
+                                      icon: playback.repeatOne
+                                          ? Icons.repeat_one_rounded
+                                          : Icons.repeat_rounded,
+                                      active: playback.repeatEnabled,
+                                      tooltip: _repeatTooltip(playback),
+                                      onTap: playback.cycleRepeat,
+                                    ),
+                                    _MiniToggleButton(
+                                      icon: Icons.shuffle_rounded,
+                                      active: playback.shuffle,
+                                      tooltip: playback.shuffle
+                                          ? L10n.t(
+                                              "Случайный порядок включён",
+                                              "Shuffle is on",
+                                            )
+                                          : L10n.t(
+                                              "Случайный порядок выключен",
+                                              "Shuffle is off",
+                                            ),
+                                      onTap: playback.toggleShuffle,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    _controls(playback),
                                   ],
-                                  Expanded(child: _titles(playback)),
-                                  const SizedBox(width: 8),
-                                  _MiniVolume(
-                                    volume: playback.volume,
-                                    width: sliderWidth,
-                                    onChanged: playback.setVolume,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  _MiniToggleButton(
-                                    icon: playback.repeatOne
-                                        ? Icons.repeat_one_rounded
-                                        : Icons.repeat_rounded,
-                                    active: playback.repeatEnabled,
-                                    tooltip: _repeatTooltip(playback),
-                                    onTap: playback.cycleRepeat,
-                                  ),
-                                  _MiniToggleButton(
-                                    icon: Icons.shuffle_rounded,
-                                    active: playback.shuffle,
-                                    tooltip: playback.shuffle
-                                        ? L10n.t(
-                                            "Случайный порядок включён",
-                                            "Shuffle is on",
-                                          )
-                                        : L10n.t(
-                                            "Случайный порядок выключен",
-                                            "Shuffle is off",
-                                          ),
-                                    onTap: playback.toggleShuffle,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  _controls(playback),
-                                ],
-                              );
-                            },
+                                );
+                              },
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -198,14 +266,34 @@ class _MiniPlayerState extends State<MiniPlayer> {
         ),
       ),
       SizedBox(height: widget.compact ? 1 : 2),
-      Text(
-        playback.track.artist,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          color: AppColors.inkDim,
-          fontSize: widget.compact ? 11 : 12,
-        ),
+      Row(
+        children: [
+          if (playback.track.artist.isNotEmpty)
+            Flexible(
+              child: Text(
+                playback.track.artist,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: AppColors.inkDim,
+                  fontSize: widget.compact ? 11 : 12,
+                ),
+              ),
+            )
+          else
+            const Spacer(),
+          const SizedBox(width: 8),
+          // Точка остановки: сколько уже сыграно и сколько всего. Так видно
+          // прогресс даже без наведения на полосу.
+          Text(
+            "${_miniTime(playback.position)} / ${_miniTime(playback.duration)}",
+            style: TextStyle(
+              color: AppColors.inkDim,
+              fontSize: widget.compact ? 9.5 : 10.5,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
       ),
     ],
   );
@@ -250,6 +338,12 @@ class _MiniPlayerState extends State<MiniPlayer> {
       ),
     ],
   );
+}
+
+// Время в мини-плеере: минуты и секунды, без ведущего нуля у минут.
+String _miniTime(Duration duration) {
+  String two(int value) => value.toString().padLeft(2, "0");
+  return "${duration.inMinutes}:${two(duration.inSeconds.remainder(60))}";
 }
 
 // ГРОМКОСТЬ В МИНИ-ПЛЕЕРЕ

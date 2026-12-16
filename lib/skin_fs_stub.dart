@@ -22,4 +22,6 @@ Future<String?> createSkinFolder(
   String readme,
 ) async => null;
 
+Future<bool> deleteSkinFolder(String path) async => false;
+
 Future<void> openInFileManager(String path) async {}

@@ -129,6 +129,18 @@ Future<String?> createSkinFolder(
   return dir.path;
 }
 
+// Удаляет папку скина целиком. false — папку не нашли или она занята.
+Future<bool> deleteSkinFolder(String path) async {
+  try {
+    final dir = Directory(path);
+    if (!await dir.exists()) return false;
+    await dir.delete(recursive: true);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 Future<void> openInFileManager(String path) async {
   final dir = Directory(path);
   try {

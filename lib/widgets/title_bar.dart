@@ -9,9 +9,14 @@ import '../window_controls.dart';
 // полосу: слева — область перетаскивания, справа — три кнопки. На других
 // платформах AppFrame просто пропускает содержимое, и остаётся обычное окно.
 class AppFrame extends StatelessWidget {
-  const AppFrame({super.key, required this.child});
+  const AppFrame({super.key, required this.child, this.scale = 1});
 
   final Widget child;
+
+  // Множитель масштаба интерфейса: полоса заголовка должна расти и
+  // уменьшаться вместе с остальным приложением, иначе при 50–150 %
+  // системные кнопки выглядят чужими на фоне остального окна.
+  final double scale;
 
   @override
   Widget build(BuildContext context) {
@@ -20,7 +25,7 @@ class AppFrame extends StatelessWidget {
       color: AppColors.background,
       child: Column(
         children: [
-          const AppTitleBar(),
+          AppTitleBar(scale: scale),
           Expanded(
             // Высота заголовка не должна попадать в MediaQuery: иначе
             // масштаб интерфейса считал бы окно выше, чем оно есть, и низ
@@ -44,15 +49,22 @@ class AppFrame extends StatelessWidget {
 }
 
 class AppTitleBar extends StatelessWidget {
-  const AppTitleBar({super.key});
+  const AppTitleBar({super.key, this.scale = 1});
 
-  static const double height = 38;
-  static const double _buttonWidth = 46;
+  final double scale;
+
+  static const double baseHeight = 38;
+  static const double _baseButtonWidth = 46;
+
+  double get _scale => scale.clamp(0.5, 1.5);
+  double get height => baseHeight * _scale;
+  double get _buttonWidth => _baseButtonWidth * _scale;
 
   @override
   Widget build(BuildContext context) {
+    final barHeight = height;
     return SizedBox(
-      height: height,
+      height: barHeight,
       child: Row(
         children: [
           // Пустая область слева — как в Spotify: за неё окно таскается,
@@ -69,6 +81,8 @@ class AppTitleBar extends StatelessWidget {
             ),
           ),
           _WindowButton(
+            scale: _scale,
+            width: _buttonWidth,
             tooltip: L10n.t("Свернуть", "Minimize"),
             onTap: minimizeWindow,
             icon: const _MinimizeIcon(),
@@ -76,6 +90,8 @@ class AppTitleBar extends StatelessWidget {
           ValueListenableBuilder<bool>(
             valueListenable: windowMaximized,
             builder: (context, maximized, _) => _WindowButton(
+              scale: _scale,
+              width: _buttonWidth,
               tooltip: maximized
                   ? L10n.t("Восстановить", "Restore")
                   : L10n.t("Развернуть", "Maximize"),
@@ -84,12 +100,14 @@ class AppTitleBar extends StatelessWidget {
             ),
           ),
           _WindowButton(
+            scale: _scale,
+            width: _buttonWidth,
             tooltip: L10n.t("Закрыть", "Close"),
             onTap: closeWindow,
             danger: true,
             icon: const _CloseIcon(),
           ),
-          const SizedBox(width: 2),
+          SizedBox(width: 2 * _scale),
         ],
       ),
     );
@@ -101,12 +119,16 @@ class _WindowButton extends StatefulWidget {
     required this.tooltip,
     required this.icon,
     required this.onTap,
+    required this.scale,
+    required this.width,
     this.danger = false,
   });
 
   final String tooltip;
   final Widget icon;
   final VoidCallback onTap;
+  final double scale;
+  final double width;
   final bool danger;
 
   @override
@@ -156,13 +178,16 @@ class _WindowButtonState extends State<_WindowButton> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 110),
             curve: Curves.easeOut,
-            width: AppTitleBar._buttonWidth,
-            height: AppTitleBar.height,
+            width: widget.width,
+            height: AppTitleBar.baseHeight * widget.scale,
             color: _background,
             child: Center(
-              child: IconTheme(
-                data: IconThemeData(color: _foreground, size: 14),
-                child: widget.icon,
+              child: Transform.scale(
+                scale: widget.scale,
+                child: IconTheme(
+                  data: IconThemeData(color: _foreground, size: 14),
+                  child: widget.icon,
+                ),
               ),
             ),
           ),

@@ -156,4 +156,69 @@ void main() {
     settings.resetUiScale();
     expect(settings.uiScale, 1);
   });
+
+  test('кроссфейд по умолчанию выключен и не выходит за границы', () {
+    final settings = AppSettings();
+    expect(settings.crossfadeSeconds, 0);
+    settings.setCrossfadeSeconds(-3);
+    expect(settings.crossfadeSeconds, AppSettings.crossfadeMin);
+    settings.setCrossfadeSeconds(99);
+    expect(settings.crossfadeSeconds, AppSettings.crossfadeMax);
+    settings.setCrossfadeSeconds(6);
+    expect(settings.crossfadeSeconds, 6);
+  });
+
+  test('свои цвета включаются выбором основного цвета', () {
+    final settings = AppSettings();
+    expect(settings.customColors, isFalse);
+    expect(settings.customPrimary, AppSettings.defaultCustomPrimary);
+    expect(settings.customSecondary, AppSettings.defaultCustomSecondary);
+
+    const accent = Color(0xFF00AA88);
+    settings.setCustomPrimary(accent);
+    expect(settings.customColors, isTrue);
+    expect(settings.customPrimary, accent);
+    // Акцент палитры совпадает с выбранным цветом.
+    expect(AppColors.purple, accent);
+    // Подпись выбора в указателе разделов.
+    expect(settings.skinLabel, "Свои цвета");
+  });
+
+  test('второстепенный цвет задаёт фон и переключает светлоту', () {
+    final settings = AppSettings();
+    const lightBackground = Color(0xFFF2F0F6);
+    settings.setCustomSecondary(lightBackground);
+    expect(settings.customColors, isTrue);
+    expect(settings.customSecondary, lightBackground);
+    expect(AppColors.background, lightBackground);
+    expect(AppColors.isLight, isTrue);
+  });
+
+  test('встроенная тема выключает свои цвета', () {
+    final settings = AppSettings();
+    settings.setCustomPrimary(const Color(0xFF00AA88));
+    expect(settings.customColors, isTrue);
+    settings.setSkin(AppSkin.dark);
+    expect(settings.customColors, isFalse);
+    expect(settings.skin, AppSkin.dark);
+    expect(AppColors.isLight, isFalse);
+  });
+
+  test('paletteFromColors выводит читаемые оттенки из двух цветов', () {
+    final dark = paletteFromColors(
+      const Color(0xFFA855F7),
+      const Color(0xFF151515),
+    );
+    expect(dark.purple, const Color(0xFFA855F7));
+    expect(dark.background, const Color(0xFF151515));
+    expect(dark.isLight, isFalse);
+    expect(dark.ink.computeLuminance(), greaterThan(0.5));
+
+    final light = paletteFromColors(
+      const Color(0xFF7A3BFF),
+      const Color(0xFFF5F5F5),
+    );
+    expect(light.isLight, isTrue);
+    expect(light.ink.computeLuminance(), lessThan(0.5));
+  });
 }

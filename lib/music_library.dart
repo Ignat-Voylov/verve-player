@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'library/audio_store.dart';
@@ -18,28 +17,22 @@ import 'track.dart';
 // библиотека каждый раз читает папку, а в памяти хранит только избранное
 // и плейлисты (они привязаны к устойчивым id).
 class MusicLibrary extends ChangeNotifier {
-  MusicLibrary({
-    AudioStore? store,
-    CoverStore? covers,
-    this.seedBuiltInSamples = true,
-  }) : _store = store ?? createAudioStore(),
-       _coversStore = covers ?? coverStore;
+  MusicLibrary({AudioStore? store, CoverStore? covers})
+    : _store = store ?? createAudioStore(),
+      _coversStore = covers ?? coverStore;
 
   static const String _keyFolder = 'music.folder';
   static const String _keyFavorites = 'music.favorites';
   static const String _keyPlaylists = 'music.playlists';
   static const String _keyInfo = 'music.info';
   static const String _keyCovers = 'music.covers';
-  static const String _keySamples = 'music.samples';
+  static const String _keyAdded = 'music.addedAt';
 
   final AudioStore _store;
   final CoverStore _coversStore;
 
-  // Класть ли встроенные примеры в папку при первом запуске. В тестах
-  // выключается: там своя папка в памяти и настоящие ассеты не нужны.
-  final bool seedBuiltInSamples;
   // Сырые треки: название и автор из тегов или имени файла.
-  final List<Track> _tracks = List<Track>.of(Track.builtIn);
+  final List<Track> _tracks = <Track>[];
   final Set<String> _favorites = <String>{};
   final List<Playlist> _playlists = <Playlist>[];
   // Ручные правки «название и автор» по id: важнее тегов и имени файла.
@@ -48,14 +41,15 @@ class MusicLibrary extends ChangeNotifier {
   // случайную картинку (defaultCoverFor), поэтому новые треки сразу
   // выглядят законченными.
   final Map<String, String> _covers = <String, String>{};
+  // Когда трек впервые появился в библиотеке. По этому времени работает
+  // сортировка «по дате добавления»; карта переживает перезапуск.
+  final Map<String, int> _addedAt = <String, int>{};
 
   SharedPreferences? _prefs;
   String _folder = '';
   bool _ready = false;
   bool _busy = false;
   String? _error;
-  // Примеры уже лежат в папке: встроенные копии в списке больше не нужны.
-  bool _samplesOnDisk = false;
   // Автосканирование папок телефона: таймер и отпечаток последнего прохода.
   Timer? _watchTimer;
   String _deviceSignature = '';
@@ -77,12 +71,11 @@ class MusicLibrary extends ChangeNotifier {
   // Что показывать как источник музыки: папки телефона или путь на диске.
   String get storageDisplay {
     if (scansDevice) {
-      return deviceFolders
-          .map((folder) => folder.split('/').last)
-          .join(' + ');
+      return deviceFolders.map((folder) => folder.split('/').last).join(' + ');
     }
     return supportsFolder ? _folder : storageLabel;
   }
+
   List<Playlist> get playlists => List.unmodifiable(_playlists);
 
   List<Track> get userTracks =>
@@ -92,6 +85,10 @@ class MusicLibrary extends ChangeNotifier {
       tracks.where((track) => _favorites.contains(track.id)).toList();
 
   bool isFavorite(Track track) => _favorites.contains(track.id);
+
+  // Время добавления для сортировки. 0 — запись ещё не создана; такие
+  // треки уходят в конец списка «по дате добавления».
+  int addedAtOf(Track track) => _addedAt[track.id] ?? 0;
 
   int get favoriteCount => _favorites.length;
 
@@ -132,11 +129,10 @@ class MusicLibrary extends ChangeNotifier {
     _covers
       ..clear()
       ..addAll(_decodeCovers(_prefs?.getString(_keyCovers)));
-    _samplesOnDisk = _prefs?.getBool(_keySamples) ?? false;
+    _addedAt
+      ..clear()
+      ..addAll(_decodeAddedAt(_prefs?.getString(_keyAdded)));
     await _reload();
-    if (seedBuiltInSamples && !_samplesOnDisk && _store.supportsFolder) {
-      await _seedBuiltInSamples();
-    }
     if (_store.scansDevice) {
       _deviceSignature = await _store.deviceSignature();
     }
@@ -182,52 +178,6 @@ class MusicLibrary extends ChangeNotifier {
     _deviceSignature = signature;
   }
 
-  // Однократно раскладываем четыре встроенных примера по музыкальной папке.
-  // После этого это обычные файлы: их можно переименовать, перенести или
-  // удалить, а метка «встроенный» в списке больше не появляется.
-  Future<void> _seedBuiltInSamples() async {
-    try {
-      final existing = <String?>{
-        for (final track in _tracks)
-          if (!track.isBuiltIn) track.fileName,
-      };
-      final missing = [
-        for (final track in Track.builtIn)
-          if (!existing.contains(track.fileName)) track,
-      ];
-      if (missing.isNotEmpty) {
-        final files = <PickedAudio>[];
-        for (final track in missing) {
-          final data = await rootBundle.load('assets/${track.location}');
-          files.add(
-            PickedAudio(
-              name: track.fileName!,
-              bytes: data.buffer.asUint8List(),
-            ),
-          );
-        }
-        await _store.seedSamples(_folder, files);
-      }
-      // Сначала проверяем, что все четыре файла действительно лежат в
-      // папке: если запись не удалась, встроенные треки должны остаться.
-      await _reload();
-      final onDisk = <String?>{
-        for (final track in _tracks)
-          if (!track.isBuiltIn) track.fileName,
-      };
-      final complete = Track.builtIn.every(
-        (track) => onDisk.contains(track.fileName),
-      );
-      if (!complete) return;
-      _samplesOnDisk = true;
-      await _prefs?.setBool(_keySamples, true);
-      await _reload();
-    } catch (_) {
-      // Ассеты недоступны или папка только для чтения — оставляем
-      // встроенные треки, приложение продолжает работать как раньше.
-    }
-  }
-
   // Перечитать папку: файлы могли добавить или удалить снаружи.
   Future<void> refresh() async {
     if (!_ready || _busy) return;
@@ -264,17 +214,36 @@ class MusicLibrary extends ChangeNotifier {
       byId[track.id] = track;
     }
     return byId.values.toList()
-      ..sort(
-        (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
-      );
+      ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
   }
 
   void _replaceStored(List<Track> stored) {
-    _tracks.removeWhere((track) => !track.isBuiltIn);
-    // Когда примеры уже скопированы в папку, показываем только файлы:
-    // иначе каждый трек был бы в списке дважды.
-    if (_samplesOnDisk) _tracks.removeWhere((track) => track.isBuiltIn);
-    _tracks.insertAll(0, stored);
+    _tracks
+      ..clear()
+      ..addAll(stored);
+    _noteAdded(_tracks);
+  }
+
+  // Новым для библиотеки трекам записываем время появления. Уже известные
+  // не трогаем: иначе порядок «по дате добавления» прыгал бы при каждом
+  // сканировании папки. Идём с конца, чтобы новые треки при сортировке
+  // «свежие сверху» вставали над старыми.
+  void _noteAdded(Iterable<Track> tracks) {
+    var changed = false;
+    var stamp = DateTime.now().millisecondsSinceEpoch;
+    final list = tracks.toList();
+    for (final track in list.reversed) {
+      if (_addedAt.containsKey(track.id)) continue;
+      _addedAt[track.id] = stamp++;
+      changed = true;
+    }
+    if (changed) _saveAdded();
+  }
+
+  void _saveAdded() {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    prefs.setString(_keyAdded, jsonEncode(_addedAt));
   }
 
   // ДОБАВЛЕНИЕ МУЗЫКИ
@@ -322,6 +291,8 @@ class MusicLibrary extends ChangeNotifier {
           insertAt++;
         }
       }
+      // Новые файлы получают свежую дату добавления и встают наверх.
+      _noteAdded(added);
       return added.length;
     } catch (_) {
       _error = L10n.t("Не удалось добавить музыку", "Could not add music");
@@ -341,6 +312,7 @@ class MusicLibrary extends ChangeNotifier {
       _tracks.removeWhere((item) => item.id == track.id);
       _favorites.remove(track.id);
       _info.remove(track.id);
+      _addedAt.remove(track.id);
       final cover = _covers.remove(track.id);
       await _coversStore.remove(cover);
       for (final playlist in _playlists) {
@@ -539,6 +511,13 @@ class MusicLibrary extends ChangeNotifier {
     _covers
       ..clear()
       ..addAll(covers);
+    final addedAt = <String, int>{};
+    for (final entry in _addedAt.entries) {
+      addedAt[map[entry.key] ?? entry.key] = entry.value;
+    }
+    _addedAt
+      ..clear()
+      ..addAll(addedAt);
   }
 
   // ПОИСК
@@ -572,6 +551,7 @@ class MusicLibrary extends ChangeNotifier {
       }),
     );
     prefs.setString(_keyCovers, jsonEncode(_covers));
+    prefs.setString(_keyAdded, jsonEncode(_addedAt));
   }
 
   Map<String, _TrackInfo> _decodeInfo(String? raw) {
@@ -601,6 +581,23 @@ class MusicLibrary extends ChangeNotifier {
       data.forEach((key, value) {
         if (key is String && value is String && value.trim().isNotEmpty) {
           result[key] = value;
+        }
+      });
+      return result;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Map<String, int> _decodeAddedAt(String? raw) {
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final data = jsonDecode(raw);
+      if (data is! Map) return const {};
+      final result = <String, int>{};
+      data.forEach((key, value) {
+        if (key is String && value is num) {
+          result[key] = value.toInt();
         }
       });
       return result;

@@ -9,6 +9,7 @@ const MethodChannel _channel = MethodChannel('verve/audio_fx');
 
 bool get isAndroidPlatform => Platform.isAndroid;
 bool get isMobilePlatform => Platform.isAndroid || Platform.isIOS;
+bool get isWindowsPlatform => Platform.isWindows;
 
 // Событие «открыть плеер» приходит из уведомления или с экрана блокировки.
 final StreamController<void> _openPlayer = StreamController<void>.broadcast();
@@ -33,9 +34,7 @@ Future<bool> ensureMediaAccess() async {
 Future<void> applyEqualizer(List<double> bands) async {
   if (!Platform.isAndroid) return;
   try {
-    await _channel.invokeMethod<void>('setEqualizerBands', {
-      'bands': bands,
-    });
+    await _channel.invokeMethod<void>('setEqualizerBands', {'bands': bands});
   } on PlatformException {
     // Эквалайзер может быть недоступен на конкретном устройстве.
   } on MissingPluginException {
@@ -65,6 +64,8 @@ Future<void> updateAndroidMediaSession({
   required int durationMs,
   required String repeatMode,
   required bool shuffle,
+  String? repeatLabel,
+  String? shuffleLabel,
   Uint8List? artwork,
 }) async {
   if (!Platform.isAndroid) return;
@@ -77,6 +78,8 @@ Future<void> updateAndroidMediaSession({
       'durationMs': durationMs,
       'repeatMode': repeatMode,
       'shuffle': shuffle,
+      'repeatLabel': ?repeatLabel,
+      'shuffleLabel': ?shuffleLabel,
       'artwork': ?artwork,
     });
   } on PlatformException {

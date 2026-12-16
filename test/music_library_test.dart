@@ -75,20 +75,20 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
-  test('библиотека начинается со встроенных треков', () async {
+  test('библиотека показывает только файлы из папки', () async {
     final store = FakeStore()..seed("/music", ["Artist - Song.mp3"]);
-    final library = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final library = MusicLibrary(store: store);
     await library.init();
 
-    expect(library.tracks.length, Track.builtIn.length + 1);
-    expect(library.userTracks.single.title, "Song");
-    expect(library.userTracks.single.artist, "Artist");
+    expect(library.tracks.length, 1);
+    expect(library.tracks.single.title, "Song");
+    expect(library.tracks.single.artist, "Artist");
     expect(library.folder, "/music");
   });
 
   test('добавление файлов не дублирует существующие', () async {
     final store = FakeStore();
-    final library = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final library = MusicLibrary(store: store);
     await library.init();
 
     final added = await library.addPicked([
@@ -102,7 +102,7 @@ void main() {
 
   test('избранное сохраняется между запусками', () async {
     final store = FakeStore()..seed("/music", ["A - Track.mp3"]);
-    final library = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final library = MusicLibrary(store: store);
     await library.init();
 
     final track = library.userTracks.single;
@@ -111,7 +111,7 @@ void main() {
     expect(library.favoriteTracks.single.id, track.id);
 
     // Новый объект читает те же сохранённые настройки.
-    final second = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final second = MusicLibrary(store: store);
     await second.init();
     expect(second.favoriteTracks.single.id, track.id);
 
@@ -121,7 +121,7 @@ void main() {
 
   test('плейлист хранит порядок и переживает перезапуск', () async {
     final store = FakeStore()..seed("/music", ["A - One.mp3", "B - Two.mp3"]);
-    final library = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final library = MusicLibrary(store: store);
     await library.init();
 
     final playlist = library.createPlaylist("Дорога");
@@ -132,7 +132,7 @@ void main() {
     expect(library.addToPlaylist(playlist, tracks[0]), isFalse);
     expect(library.tracksOf(playlist).map((t) => t.title), ["Two", "One"]);
 
-    final second = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final second = MusicLibrary(store: store);
     await second.init();
     final restored = second.playlists.single;
     expect(restored.name, "Дорога");
@@ -154,7 +154,7 @@ void main() {
   test('поиск ищет по названию, исполнителю и имени файла', () async {
     final store = FakeStore()
       ..seed("/music", ["Night Runner - Neon Drive.mp3", "Zed - Comet.mp3"]);
-    final library = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final library = MusicLibrary(store: store);
     await library.init();
 
     expect(library.search("neon").single.title, "Neon Drive");
@@ -166,7 +166,7 @@ void main() {
 
   test('удаление трека чистит избранное и плейлисты', () async {
     final store = FakeStore()..seed("/music", ["A - One.mp3"]);
-    final library = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final library = MusicLibrary(store: store);
     await library.init();
 
     final track = library.userTracks.single;
@@ -182,7 +182,7 @@ void main() {
 
   test('смена папки с переносом сохраняет избранное и плейлисты', () async {
     final store = FakeStore()..seed("/music", ["A - One.mp3", "B - Two.mp3"]);
-    final library = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final library = MusicLibrary(store: store);
     await library.init();
 
     final one = library.userTracks.firstWhere((t) => t.title == "One");
@@ -210,7 +210,7 @@ void main() {
 
   test('смена папки без переноса только меняет путь', () async {
     final store = FakeStore()..seed("/music", ["A - One.mp3"]);
-    final library = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final library = MusicLibrary(store: store);
     await library.init();
     library.toggleFavorite(library.userTracks.single);
 
@@ -224,7 +224,7 @@ void main() {
 
   test('ручная правка названия и автора переживает перезапуск', () async {
     final store = FakeStore()..seed("/music", ["Rise up.mp3"]);
-    final library = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final library = MusicLibrary(store: store);
     await library.init();
 
     final track = library.userTracks.single;
@@ -237,7 +237,7 @@ void main() {
     // Поиск тоже видит новое имя.
     expect(library.search("andra").single.id, track.id);
 
-    final second = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final second = MusicLibrary(store: store);
     await second.init();
     expect(second.userTracks.single.artist, "Andra Day");
 
@@ -250,7 +250,7 @@ void main() {
 
   test('правка переезжает вместе с файлом при смене папки', () async {
     final store = FakeStore()..seed("/music", ["A - One.mp3"]);
-    final library = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final library = MusicLibrary(store: store);
     await library.init();
 
     library.updateTrackInfo(
@@ -263,7 +263,7 @@ void main() {
     expect(library.userTracks.single.title, "Правильное название");
     expect(library.userTracks.single.artist, "Правильный автор");
 
-    final second = MusicLibrary(store: store, seedBuiltInSamples: false);
+    final second = MusicLibrary(store: store);
     await second.init();
     expect(second.userTracks.single.title, "Правильное название");
   });

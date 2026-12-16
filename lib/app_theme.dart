@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'cover_palette.dart';
+
 // СКИНЫ
 // Палитра приложения: фиолетовый на почти чёрном (тёмный скин) или
 // фиолетовый на светлом (белый скин). Все цвета собраны здесь, чтобы
@@ -136,6 +138,16 @@ class AppColors {
   static Color get dangerSurface => _current.dangerSurface;
   static Color get dangerBorder => _current.dangerBorder;
   static Color get dangerInk => _current.dangerInk;
+
+  // Запасная палитра обложки: у чёрно-белой картинки (например, у
+  // встроенного логотипа Verve) своих оттенков нет. Раньше здесь был
+  // жёстко зашит фиолетовый, поэтому фон оставался фиолетовым даже при
+  // другом основном цвете. Теперь берём оттенки текущего акцента.
+  static CoverPalette get accentCoverPalette => CoverPalette(
+    purple.toARGB32() & 0xFFFFFF,
+    purpleDeep.toARGB32() & 0xFFFFFF,
+    purpleLight.toARGB32() & 0xFFFFFF,
+  );
 }
 
 // Системная тема Material: ею рисуются диалоги, текстовые поля, снекбары и
@@ -179,6 +191,36 @@ ThemeData verveTheme() {
 // Текущая палитра скина — для превью в настройках.
 VervePalette paletteOf(AppSkin skin) =>
     skin == AppSkin.light ? _lightPalette : _darkPalette;
+
+Color _mix(Color a, Color b, double amount) =>
+    Color.lerp(a, b, amount.clamp(0.0, 1.0)) ?? a;
+
+// ПАЛИТРА ИЗ ДВУХ ЦВЕТОВ
+// Пользователь выбирает основной (акцент) и второстепенный (фон) цвет —
+// остальные оттенки выводим сами. Светлый фон автоматически переключает
+// текст и подложки на тёмный вариант, поэтому контраст не теряется.
+VervePalette paletteFromColors(Color primary, Color secondary) {
+  final light = secondary.computeLuminance() > 0.45;
+  final base = light ? _lightPalette : _darkPalette;
+  final ink = light ? const Color(0xFF1D1529) : const Color(0xFFF5F0FF);
+  final surface = light
+      ? _mix(secondary, Colors.white, 0.65)
+      : _mix(secondary, Colors.white, 0.07);
+  final border = light
+      ? _mix(secondary, ink, 0.16)
+      : _mix(secondary, ink, 0.18);
+  return base.copyWith(
+    background: secondary,
+    surface: surface,
+    border: border,
+    ink: ink,
+    inkDim: _mix(ink, secondary, 0.42),
+    purple: primary,
+    purpleDeep: _mix(primary, Colors.black, 0.22),
+    purpleLight: _mix(primary, Colors.white, 0.24),
+    isLight: light,
+  );
+}
 
 // Длительность одного кадра спрайтовых анимаций.
 const Duration spriteFrameDuration = Duration(milliseconds: 40);

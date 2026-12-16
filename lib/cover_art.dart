@@ -21,11 +21,17 @@ class CoverArt {
 // Обложка трека: обычная картинка или GIF. Для фона и палитры берём кадр,
 // на котором рисунок уже виден (у GIF первые кадры бывают пустыми).
 // data — байты обложки; без них берём встроенную картинку.
-Future<CoverArt?> loadCoverArt({Uint8List? data}) async {
+Future<CoverArt?> loadCoverArt({
+  Uint8List? data,
+  CoverPalette? fallback,
+}) async {
   final frame = await _coverFrame(data);
   if (frame == null) return null;
   try {
-    final (palette, luminance) = await _analyze(frame);
+    final (palette, luminance) = await _analyze(
+      frame,
+      fallback ?? CoverPalette.fallback,
+    );
     final image = await _blurredCover(frame, palette, _backdropGain(luminance));
     return CoverArt(image: image, palette: palette);
   } catch (_) {
@@ -63,7 +69,10 @@ Future<ui.Image?> _coverFrame(Uint8List? data) async {
 
 // Уменьшаем обложку до 40×40 и читаем пиксели — так палитра и яркость
 // считаются мгновенно и не зависят от размера картинки.
-Future<(CoverPalette, double)> _analyze(ui.Image frame) async {
+Future<(CoverPalette, double)> _analyze(
+  ui.Image frame,
+  CoverPalette fallback,
+) async {
   const side = 40;
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
@@ -78,9 +87,12 @@ Future<(CoverPalette, double)> _analyze(ui.Image frame) async {
   picture.dispose();
   final data = await small.toByteData(format: ui.ImageByteFormat.rawRgba);
   small.dispose();
-  if (data == null) return (CoverPalette.fallback, 0.0);
+  if (data == null) return (fallback, 0.0);
   final rgba = data.buffer.asUint8List();
-  return (CoverPalette.fromRgba(rgba), CoverPalette.meanLuminance(rgba));
+  return (
+    CoverPalette.fromRgba(rgba, fallback: fallback),
+    CoverPalette.meanLuminance(rgba),
+  );
 }
 
 // Готовим маленькую размытую картинку один раз: на экран она растягивается,
